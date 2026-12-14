@@ -177,6 +177,7 @@ name = "er0s-motion-guide"
 version = "0.5.0"
 dependencies = [
  "pollster",
+ "serde",
  "serde_json",
  "wgpu",
 ]

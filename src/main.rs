@@ -1,8 +1,10 @@
 mod anim;
+mod eyes;
 mod film;
 mod films;
 #[cfg(feature = "gpu")]
 mod gpu;
+mod ir;
 mod math;
 mod mesh;
 mod render;
@@ -1224,6 +1226,8 @@ fn mcp_tools() -> serde_json::Value {
             "preset": {"type": "string"}, "out": {"type": "string"},
             "vram_gb": {"type": "number"}, "start": {"type": "integer"}, "frames": {"type": "integer"},
         }, "required": ["film"]}, "annotations": render_ann},
+        {"name": "reproduce", "description": "End-to-end eyes loop: analyze an example video, generate a template, render it, diff against the source, and iterate (max rounds, early stop). Returns the JSON loop report.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}, "rounds": {"type": "integer"}}, "required": ["video"]}, "annotations": render_ann},
+        {"name": "from_ir", "description": "Regenerate a film template from an IR JSON file written by ingest (optionally under a new name).", "inputSchema": {"type": "object", "properties": {"ir": {"type": "string"}, "name": {"type": "string"}}, "required": ["ir"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
         {"name": "ingest_video", "description": "Analyze an example video (cuts, palette, camera motion) and write a reusable film template to src/films/. Returns the analysis report JSON.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}}, "required": ["video"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
         {"name": "describe_shot", "description": "Film-vocabulary description of one shot: size, view, level, lens, distance, focus and QA flags.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}}, "required": ["film"]}, "annotations": ro},
         {"name": "compare_films", "description": "Compare two films shot by shot (focal length, size, camera movement) as JSON with a diffs list.", "inputSchema": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}, "annotations": ro},
@@ -1342,6 +1346,37 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
             let (report, path) =
                 ingest_video(video, args.get("name").and_then(|v| v.as_str()), threshold)?;
             Ok(format!("{report}\nTemplate: {path}"))
+        }
+        "reproduce" => {
+            let video = args
+                .get("video")
+                .and_then(|v| v.as_str())
+                .ok_or("reproduce needs video (string)")?;
+            let threshold = args
+                .get("threshold")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.4);
+            if !(0.05..=0.95).contains(&threshold) {
+                return Err("threshold must be from 0.05 to 0.95".into());
+            }
+            let rounds = args.get("rounds").and_then(|v| v.as_u64()).unwrap_or(3) as u32;
+            if !(1..=5).contains(&rounds) {
+                return Err("rounds must be from 1 to 5".into());
+            }
+            reproduce_video(
+                video,
+                args.get("name").and_then(|v| v.as_str()),
+                threshold,
+                rounds,
+            )
+        }
+        "from_ir" => {
+            let ir_file = args
+                .get("ir")
+                .and_then(|v| v.as_str())
+                .ok_or("from_ir needs ir (string)")?;
+            let path = write_template_from_ir(ir_file, args.get("name").and_then(|v| v.as_str()))?;
+            Ok(format!("Template: {path}"))
         }
         "check" => spawn_self_text(&["--check".to_string()]),
         "build_assets" => {
@@ -1854,6 +1889,14 @@ fn make_contact_sheet(
     Ok(())
 }
 
+#[derive(Clone, Debug)]
+struct SubjectEst {
+    centre: [f64; 3],
+    size: [f64; 3],
+    depth_m: f64,
+    conf: f64,
+}
+
 struct ShotAnalysis {
     index: usize,
     start_s: f64,
@@ -1865,6 +1908,7 @@ struct ShotAnalysis {
     tilt_px_s: f64,
     residual: f64,
     luma: f64,
+    subjects: Vec<SubjectEst>,
 }
 
 struct IngestReport {
@@ -2172,6 +2216,19 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
         let scale = w as f64 / 160.0;
         let pan = dx as f64 * scale / dt;
         let tilt = dy as f64 * scale / dt;
+        let tm = (s + e) / 2.0;
+        let (gm, _) = grab_frame(path, tm, 160, w, h, "gray")?;
+        let blobs = eyes::segment_subjects(&[ga, gm, gb], 160, gh as usize, 24, 40);
+        let subjects: Vec<SubjectEst> = eyes::blobs_to_world(&blobs, 160.0, gh as f64)
+            .into_iter()
+            .take(6)
+            .map(|b| SubjectEst {
+                centre: b.centre,
+                size: b.size,
+                depth_m: b.depth_m,
+                conf: b.conf,
+            })
+            .collect();
         shots.push(ShotAnalysis {
             index: i + 1,
             start_s: s,
@@ -2183,6 +2240,7 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
             tilt_px_s: tilt,
             residual: resid,
             luma,
+            subjects,
         });
     }
     if shots.is_empty() {
@@ -2198,7 +2256,7 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
     })
 }
 
-fn report_json(source: &str, r: &IngestReport) -> String {
+fn report_json(source: &str, r: &IngestReport, template: &str, ir_path: &str) -> String {
     use serde_json::json;
     let shots: Vec<serde_json::Value> = r
         .shots
@@ -2215,11 +2273,14 @@ fn report_json(source: &str, r: &IngestReport) -> String {
                 "tilt_px_s": round2(s.tilt_px_s),
                 "residual": round2(s.residual),
                 "luma": round2(s.luma),
+                "subjects": s.subjects.iter().map(|b| serde_json::json!({"centre": b.centre, "size": b.size, "depth_m": round2(b.depth_m), "conf": round2(b.conf)})).collect::<Vec<_>>(),
             })
         })
         .collect();
     let v = json!({
         "source": source,
+        "template": template,
+        "ir": ir_path,
         "duration_s": round2(r.duration_s),
         "fps": round2(r.fps),
         "width": r.width,
@@ -2263,100 +2324,6 @@ fn template_stem(requested: Option<&str>, video_path: &str) -> Result<String, St
     film_name_stem(&candidate)
 }
 
-/// Generate a reusable Rust film template from the ingest report.
-/// Camera moves follow the detected motion label per shot; palette and
-/// shot lengths come straight from the analysis.
-fn template_code(source: &str, report: &IngestReport) -> String {
-    let mut palette: Vec<String> = report
-        .shots
-        .first()
-        .map(|s| s.palette.clone())
-        .unwrap_or_else(|| vec!["#557282".to_string()]);
-    while palette.len() < 2 {
-        let last = palette
-            .last()
-            .cloned()
-            .unwrap_or_else(|| "#557282".to_string());
-        palette.push(last);
-    }
-    palette.truncate(6);
-    let pal_const = palette
-        .iter()
-        .map(|c| format!("0x{}", c.trim_start_matches('#')))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let frames_const = report
-        .shots
-        .iter()
-        .map(|s| s.frames.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let mut header = String::new();
-    header += &format!("// Template generated by --ingest from \"{source}\".\n");
-    header += &format!(
-        "// {}x{}, {:.2} fps, {} shots. Palette and timing come from the analysis;\n// camera positions are starting points - tune them to taste.\n",
-        report.width,
-        report.height,
-        report.fps,
-        report.shots.len()
-    );
-    for s in &report.shots {
-        header += &format!(
-            "// Shot {}: {:.2}-{:.2} s, {} — palette {}\n",
-            s.index,
-            s.start_s,
-            s.end_s,
-            s.motion_label,
-            s.palette.join(" ")
-        );
-    }
-    let mut arms = String::new();
-    for s in &report.shots {
-        let cam = match s.motion_label.as_str() {
-            "camera pans right" => {
-                "v(0.0, 2.8, 9.0), v(-2.5, 1.0, 0.0).lerp(v(2.5, 1.0, 0.0), t.u), 35.0"
-            }
-            "camera pans left" => {
-                "v(0.0, 2.8, 9.0), v(2.5, 1.0, 0.0).lerp(v(-2.5, 1.0, 0.0), t.u), 35.0"
-            }
-            "camera tilts up" => {
-                "v(0.0, 2.8, 9.0), v(0.0, 0.4, 0.0).lerp(v(0.0, 2.2, 0.0), t.u), 35.0"
-            }
-            "camera tilts down" => {
-                "v(0.0, 2.8, 9.0), v(0.0, 2.2, 0.0).lerp(v(0.0, 0.4, 0.0), t.u), 35.0"
-            }
-            _ => "v(0.0, 2.8, 9.0), v(0.0, 1.0, 0.0), 35.0",
-        };
-        arms += &format!(
-            "        {} => s.camera({cam}), // {}\n",
-            s.index - 1,
-            s.motion_label
-        );
-    }
-    let mut shot_entries = String::new();
-    for s in &report.shots {
-        if !shot_entries.is_empty() {
-            shot_entries += ",\n            ";
-        }
-        shot_entries += &format!(
-            "Shot {{ name: \"Shot {}\", length: SHOT_FRAMES[{}], stage }}",
-            s.index,
-            s.index - 1
-        );
-    }
-    format!(
-        "{header}use crate::film::{{Beat, Film, Shot}};\nuse crate::math::*;\nuse crate::scene::*;\n\nconst PALETTE: [u32; {pal_len}] = [{pal_const}];\nconst SHOT_FRAMES: [u32; {shot_count}] = [{frames_const}];\n\nfn set(s: &mut Scene) {{\n    s.group = GROUND;\n    s.cuboid(Frame::default(), v(0.0, -0.1, 0.0), v(60.0, 0.2, 40.0), PALETTE[0]);\n    s.group = SET;\n    for i in 0..7 {{\n        let col = PALETTE[(i as usize) % PALETTE.len()];\n        s.cuboid(Frame::default(), v(-9.0 + i as f64 * 3.0, 1.0, -4.0), v(2.0, 2.0, 1.2), col);\n        s.cuboid(Frame::default(), v(-9.0 + i as f64 * 3.0, 0.75, 3.5), v(2.0, 1.5, 1.2), col);\n    }}\n    s.group = LEAD;\n    s.ball(Frame::default(), v(1.5, 1.35, 0.0), v(0.5, 0.5, 0.5), PALETTE[1 % PALETTE.len()], Basis::default(), 12);\n}}\n\npub fn stage(s: &mut Scene, t: &mut Beat) {{\n    match t.shot {{\n{arms}        _ => s.camera(v(0.0, 2.8, 9.0), v(0.0, 1.0, 0.0), 35.0),\n    }}\n    set(s);\n}}\n\npub fn film() -> Film {{\n    Film {{\n        fps: {fps_int},\n        shots: vec![\n            {shot_entries},\n        ],\n    }}\n}}\n",
-        pal_len = palette.len(),
-        pal_const = pal_const,
-        shot_count = report.shots.len(),
-        frames_const = frames_const,
-        header = header,
-        arms = arms,
-        shot_entries = shot_entries,
-        fps_int = report.fps.round() as u32,
-    )
-}
-
 /// Analyze an example video and write a reusable film template for it.
 /// Returns (report JSON, template path). The template renders immediately;
 /// camera positions are tuned starting points, not a copy of the source look.
@@ -2377,15 +2344,234 @@ fn ingest_video(
     }
     let stem = template_stem(requested, video)?;
     let file = dir.join(format!("{stem}.rs"));
-    if file.exists() {
+    let ir_file = dir.join(format!("{stem}.ir.json"));
+    if file.exists() || ir_file.exists() {
         return Err(format!(
             "Template '{stem}' already exists. Pick a new name with --as."
         ));
     }
     let report = analyze_video(video, threshold)?;
-    let code = template_code(video, &report);
-    fs::write(&file, code).map_err(|e| e.to_string())?;
-    Ok((report_json(video, &report), file.display().to_string()))
+    let ir = ir::ir_from_report(&stem, video, &report);
+    let ir_text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&ir).map_err(|e| e.to_string())?
+    );
+    fs::write(&ir_file, ir_text).map_err(|e| e.to_string())?;
+    if let Err(e) = fs::write(&file, ir::template_from_ir(&ir)) {
+        let _ = fs::remove_file(&ir_file);
+        return Err(e.to_string());
+    }
+    Ok((
+        report_json(
+            video,
+            &report,
+            &file.display().to_string(),
+            &ir_file.display().to_string(),
+        ),
+        file.display().to_string(),
+    ))
+}
+
+fn write_template_from_ir(ir_path: &str, requested: Option<&str>) -> Result<String, String> {
+    let text =
+        fs::read_to_string(ir_path).map_err(|e| format!("could not read IR {ir_path}: {e}"))?;
+    let doc: ir::IrDoc =
+        serde_json::from_str(&text).map_err(|e| format!("bad IR {ir_path}: {e}"))?;
+    if doc.version != 1 {
+        return Err(format!(
+            "unsupported IR version {} (expected 1)",
+            doc.version
+        ));
+    }
+    let dir = Path::new("src/films");
+    if !dir.is_dir() {
+        return Err("Run --from-ir from the project root (the folder with Cargo.toml)".into());
+    }
+    let stem = match requested {
+        Some(r) => film_name_stem(r)?,
+        None => film_name_stem(&doc.stem)?,
+    };
+    let file = dir.join(format!("{stem}.rs"));
+    if file.exists() {
+        return Err(format!(
+            "Template '{stem}' already exists. Pick a new name with --as."
+        ));
+    }
+    fs::write(&file, ir::template_from_ir(&doc)).map_err(|e| e.to_string())?;
+    Ok(file.display().to_string())
+}
+
+fn adjust_ir(doc: &mut ir::IrDoc, render: &IngestReport) {
+    for (si, rs) in render.shots.iter().enumerate() {
+        let Some(shot) = doc.shots.get_mut(si) else {
+            continue;
+        };
+        if rs.motion_label != shot.motion_label {
+            match shot.motion_label.as_str() {
+                "camera pans right" => {
+                    shot.camera.look_from[0] -= 1.0;
+                    shot.camera.look_to[0] += 1.0;
+                }
+                "camera pans left" => {
+                    shot.camera.look_from[0] += 1.0;
+                    shot.camera.look_to[0] -= 1.0;
+                }
+                "camera tilts up" => {
+                    shot.camera.look_from[1] -= 0.6;
+                    shot.camera.look_to[1] += 0.6;
+                }
+                "camera tilts down" => {
+                    shot.camera.look_from[1] += 0.6;
+                    shot.camera.look_to[1] -= 0.6;
+                }
+                _ => {}
+            }
+        }
+        for (j, sub) in shot.subjects.iter_mut().enumerate() {
+            if let Some(rsub) = rs.subjects.get(j) {
+                sub.centre[0] -= (rsub.centre[0] - sub.centre[0]) * 0.7;
+                sub.centre[2] -= (rsub.centre[2] - sub.centre[2]) * 0.7;
+            }
+        }
+    }
+}
+
+/// Rebuild this binary so the freshly written template film is registered
+/// (films are compiled in by build.rs). Profile follows the current exe path.
+fn rebuild_self(exe: &Path) -> Result<(), String> {
+    let mut cmd = Command::new("cargo");
+    cmd.arg("build");
+    if exe.to_string_lossy().contains("/release/") {
+        cmd.arg("--release");
+    }
+    cmd.arg("--offline");
+    let out = cmd
+        .output()
+        .map_err(|e| format!("could not run cargo build: {e}"))?;
+    if !out.status.success() {
+        let tail = String::from_utf8_lossy(&out.stderr)
+            .lines()
+            .last()
+            .unwrap_or("build failed")
+            .trim()
+            .to_string();
+        return Err(format!("rebuild with the new template failed: {tail}"));
+    }
+    Ok(())
+}
+
+/// Eyes loop: analyze a video into IR, generate the template, render it,
+/// diff the render against the source IR, adjust, and iterate within caps.
+/// Returns the JSON loop report (also written to <out_dir>/reproduce-report.json).
+fn reproduce_video(
+    video: &str,
+    requested: Option<&str>,
+    threshold: f64,
+    rounds: u32,
+) -> Result<String, String> {
+    if !Path::new(video).is_file() {
+        return Err(format!("Video file not found: {video}"));
+    }
+    if !have("ffmpeg") || !have("ffprobe") {
+        return Err("ffmpeg and ffprobe not found on PATH".into());
+    }
+    let dir = Path::new("src/films");
+    if !dir.is_dir() {
+        return Err("Run --reproduce from the project root (the folder with Cargo.toml)".into());
+    }
+    let stem = template_stem(requested, video)?;
+    let file = dir.join(format!("{stem}.rs"));
+    let ir_file = dir.join(format!("{stem}.ir.json"));
+    if file.exists() || ir_file.exists() {
+        return Err(format!(
+            "Template '{stem}' already exists. Pick a new name with --as."
+        ));
+    }
+    let report = analyze_video(video, threshold)?;
+    if report.duration_s > 60.0 {
+        return Err(format!(
+            "Video is {:.1}s; phase 1 accepts clips up to 60s. Trim it first.",
+            report.duration_s
+        ));
+    }
+    let mut doc = ir::ir_from_report(&stem, video, &report);
+    let write_both = |doc: &ir::IrDoc| -> Result<(), String> {
+        let text = format!(
+            "{}\n",
+            serde_json::to_string_pretty(doc).map_err(|e| e.to_string())?
+        );
+        fs::write(&ir_file, text).map_err(|e| e.to_string())?;
+        fs::write(&file, ir::template_from_ir(doc)).map_err(|e| e.to_string())
+    };
+    write_both(&doc)?;
+    let exe = env::current_exe().map_err(|e| e.to_string())?;
+    let film_arg = stem.replace('_', "-");
+    let out_dir = Path::new("renders").join(format!("{stem}-repro"));
+    fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    let max_rounds = rounds.max(1);
+    let mut round_records: Vec<serde_json::Value> = Vec::new();
+    let mut prev_score: Option<f64> = None;
+    let mut stopped = "max-rounds".to_string();
+    for round in 1..=max_rounds {
+        rebuild_self(&exe)?;
+        let mp4 = out_dir.join(format!("round-{round}.mp4"));
+        let out = Command::new(&exe)
+            .args([&film_arg, "--scale", "0.5", "--out", &mp4.to_string_lossy()])
+            .output()
+            .map_err(|e| format!("round {round} render spawn failed: {e}"))?;
+        if !out.status.success() {
+            let tail = String::from_utf8_lossy(&out.stderr)
+                .lines()
+                .last()
+                .unwrap_or("render failed")
+                .trim()
+                .to_string();
+            return Err(format!("round {round} render failed: {tail}"));
+        }
+        let rendered = analyze_video(&mp4.to_string_lossy(), threshold)?;
+        let metrics = ir::repro_metrics(&doc, &rendered);
+        let score = ir::diff_score(&metrics);
+        round_records.push(serde_json::json!({
+            "round": round,
+            "score": round2(score),
+            "cut_frames_max": round2(metrics.cut_frames_max),
+            "palette_dist": round2(metrics.palette_dist),
+            "subject_norm_max": round2(metrics.subject_norm_max),
+            "label_matches": metrics.label_matches,
+            "label_total": metrics.label_total,
+            "mp4": mp4.display().to_string(),
+        }));
+        if ir::within_thresholds(&metrics) {
+            stopped = "converged".to_string();
+            break;
+        }
+        if let Some(prev) = prev_score {
+            if ir::plateau(prev, score) {
+                stopped = "plateau".to_string();
+                break;
+            }
+        }
+        prev_score = Some(score);
+        if round < max_rounds {
+            adjust_ir(&mut doc, &rendered);
+            write_both(&doc)?;
+        }
+    }
+    let v = serde_json::json!({
+        "source": video,
+        "stem": stem,
+        "template": file.display().to_string(),
+        "ir": ir_file.display().to_string(),
+        "rounds": round_records,
+        "stopped_reason": stopped,
+        "thresholds": {"cut_frames_max": 2.0, "palette_dist": 0.18, "subject_norm_max": 0.05},
+    });
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&v).map_err(|e| e.to_string())?
+    );
+    fs::write(out_dir.join("reproduce-report.json"), &text).map_err(|e| e.to_string())?;
+    Ok(text)
 }
 
 /// Frame range for `--shot N` with an optional `--frames` limit inside the shot.
@@ -2445,6 +2631,9 @@ fn run() -> Result<(), String> {
     let mut otio_path: Option<String> = None;
     let mut style: Option<String> = None;
     let mut subtitles: Option<String> = None;
+    let mut reproduce_path: Option<String> = None;
+    let mut from_ir_path: Option<String> = None;
+    let mut reproduce_rounds: u32 = 3;
     let mut ingest_path: Option<String> = None;
     let mut ingest_as: Option<String> = None;
     let mut scene_threshold: f64 = 0.4;
@@ -2516,6 +2705,11 @@ fn run() -> Result<(), String> {
                 }
                 scene_threshold = v;
             }
+            "--reproduce" => reproduce_path = Some(val("--reproduce")?),
+            "--from-ir" => from_ir_path = Some(val("--from-ir")?),
+            "--rounds" => {
+                reproduce_rounds = val("--rounds")?.parse().map_err(|_| "Bad --rounds")?
+            }
             "--otio" => otio_path = Some(val("--otio")?),
             "--assets" => assets = true,
             "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
@@ -2546,6 +2740,39 @@ fn run() -> Result<(), String> {
     };
     if mcp_mode {
         return run_mcp(all);
+    }
+    if let Some(video) = &ingest_path {
+        if name.is_some() {
+            return Err("--ingest does not take a film name; use --as <template-name>".into());
+        }
+        let (report, path) = ingest_video(video, ingest_as.as_deref(), scene_threshold)?;
+        println!("{report}");
+        eprintln!("Template: {path}");
+        return Ok(());
+    }
+    if let Some(video) = &reproduce_path {
+        if name.is_some() {
+            return Err("--reproduce does not take a film name; use --as <template-name>".into());
+        }
+        if !(1..=5).contains(&reproduce_rounds) {
+            return Err("--rounds must be from 1 to 5".into());
+        }
+        let report = reproduce_video(
+            video,
+            ingest_as.as_deref(),
+            scene_threshold,
+            reproduce_rounds,
+        )?;
+        println!("{report}");
+        return Ok(());
+    }
+    if let Some(ir_file) = &from_ir_path {
+        if name.is_some() {
+            return Err("--from-ir does not take a film name; use --as <template-name>".into());
+        }
+        let path = write_template_from_ir(ir_file, ingest_as.as_deref())?;
+        eprintln!("Template: {path}");
+        return Ok(());
     }
     if let Some(video) = &ingest_path {
         if name.is_some() {
@@ -2593,6 +2820,11 @@ fn run() -> Result<(), String> {
                 b.shadow_cap,
                 b.initial_decimate()
             );
+        }
+        for enc in ["libx264", "h264_nvenc", "h264_vulkan"] {
+            if encoder_listed(enc) {
+                println!("encode {enc}: {}", probe_encode(enc));
+            }
         }
         for enc in ["libx264", "h264_nvenc", "h264_vulkan"] {
             if encoder_listed(enc) {
@@ -2803,6 +3035,22 @@ fn run() -> Result<(), String> {
             return Err(format!("Subtitles file not found: {sub}"));
         }
         vf_parts.push(format!("subtitles='{}'", escape_subtitles_path(sub)));
+    }
+    if burnin {
+        let n = shot.unwrap_or(1);
+        if let Ok(facts) = shot_facts(film, &fmt) {
+            if let Some(f) = facts.get((n - 1) as usize) {
+                let focal = f.focal_mm.round() as i64;
+                let static_part = format!("{name} · Shot {n} · {focal}mm · frame ");
+                let esc = static_part
+                    .replace('\\', "\\\\")
+                    .replace(':', "\\:")
+                    .replace('\'', "\\'");
+                vf_parts.push(format!(
+                    "drawtext=text='{esc}%{{frame_num}}':x=24:y=h-64:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45"
+                ));
+            }
+        }
     }
     if burnin {
         let n = shot.unwrap_or(1);
@@ -3359,7 +3607,7 @@ mod tests {
         let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
         let resp = mcp_handle(&list, &all).unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 9);
+        assert_eq!(tools.len(), 11);
         assert!(tools.iter().any(|t| t["name"] == "render_film"));
         let bad = json!({"jsonrpc": "2.0", "id": 3, "method": "nope/method"});
         let resp = mcp_handle(&bad, &all).unwrap();
@@ -3487,32 +3735,5 @@ mod tests {
         let (dx, dy, resid) = estimate_shift(&a, &b, w, h);
         assert_eq!((dx, dy), (3, -2), "residual {resid}");
         assert!(resid < 1.0, "{resid}");
-    }
-
-    #[test]
-    fn template_code_embeds_frames_and_palette() {
-        let report = IngestReport {
-            fps: 24.0,
-            width: 1920,
-            height: 1080,
-            duration_s: 2.0,
-            cuts_s: vec![],
-            shots: vec![ShotAnalysis {
-                index: 1,
-                start_s: 0.0,
-                end_s: 2.0,
-                frames: 48,
-                palette: vec!["#ff0000".to_string(), "#00ff00".to_string()],
-                motion_label: "static, locked-off shot".to_string(),
-                pan_px_s: 0.0,
-                tilt_px_s: 0.0,
-                residual: 1.0,
-                luma: 100.0,
-            }],
-        };
-        let code = template_code("clip.mp4", &report);
-        assert!(code.contains("pub fn film()"), "{code}");
-        assert!(code.contains("SHOT_FRAMES: [u32; 1] = [48]"), "{code}");
-        assert!(code.contains("0xff0000"), "{code}");
     }
 }
