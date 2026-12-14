@@ -118,7 +118,9 @@ cargo run --release -- cafe-sketch --score --subtitles dialoghi.srt   # 20s sket
 cargo run --release -- demo-reel                                      # plaza cast on the same engine
 ```
 
-Not yet built (planned roadmap): free-text story direction, recorded/synthesised character voices with lip-sync audio, glTF 2.0 import for externally rigged models, and an interactive studio editor. The engine above is the local, deterministic core those layers will drive.
+Production contracts are landing in the same direction: `src/project.rs` is the versioned Project IR v2 (project, characters, shots, actions, dialogue, render profile — validated, with the cafe sketch as data in `ProjectDocument::cafe_sketch()`), and `src/assets.rs` plus `assets/registry.json` identify every external file by id, license, version, provenance and SHA-256. The first GLB fixture lives at `fixtures/triangle.gltf`.
+
+Not yet built (planned roadmap): the GLB/skinning runtime and BoneDry adapter, free-text story direction, recorded/synthesised character voices with lip-sync audio, and an interactive studio editor. The engine above is the local, deterministic core those layers will drive.
 
 ## VRAM budgets
 `--vram-gb N` selects a budget tier. Without it, the adapter kind decides (integrated GPUs get Tier C; anything else gets the prudent Tier B).
@@ -201,4 +203,4 @@ first, so a looped patrol has no corner at the seam. The spline follows key time
 - `src/films/`: your films, auto-registered by `build.rs`.
 
 ## Status
-Verified locally and in CI: unit tests in debug and release (65 CPU / 68 GPU), end-to-end matrices of 88, 19 and 16 cases (123 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, smoke-tests the packaged binaries, and compile-checks both feature sets for wasm32-unknown-unknown.
+Verified locally and in CI: unit tests in debug and release (72 CPU / 75 GPU), end-to-end matrices of 88, 19 and 16 cases (123 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, smoke-tests the packaged binaries, and compile-checks both feature sets for wasm32-unknown-unknown.
