@@ -1,0 +1,11 @@
+{
+  "descrizione": "er0s-motion-guide (Rust CLI previs to MP4, wgpu GPU + CPU fallback, Sculta props)",
+  "giri": "docs/squadra",
+  "sandbox": {
+    "lettura": [
+      "/home/autcir/.cargo/registry",
+      "/home/autcir/.cargo/bin",
+      "/home/autcir/.rustup"
+    ]
+  }
+}
