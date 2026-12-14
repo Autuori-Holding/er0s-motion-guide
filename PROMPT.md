@@ -17,6 +17,7 @@ and export the whole film (or `--pack` for an AI-reference zip with prompt.txt a
 unclear staging. Give me the MP4 path, the shot list, the replay command and
 the renderer, adapter and encoder recorded in the JSON next to the MP4.
 Keep everything local and stop before any AI video generation.
+Ask once, up front, for style, own materials (audio, photos, subtitles) and whether to storyboard first with --stills.
 
 My brief and shot list go here.
 ```

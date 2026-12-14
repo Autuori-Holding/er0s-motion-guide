@@ -164,6 +164,14 @@ fn person(s: &mut Scene, a: &Actor, pose: Pose, t: f64) {
     let head = f.at(v(0.0, 1.74 + bob, 0.0), ry(a.head_yaw - a.face_yaw));
     s.cuboid(head, v(0.0, 0.0, 0.0), v(0.30, 0.34, 0.30), 0xd9a066);
     s.cuboid(head, v(0.0, 0.20, 0.0), v(0.32, 0.10, 0.32), 0x3a2e26);
+    // Face: eyes always; mouth shape follows the pose.
+    s.cuboid(head, v(-0.07, 0.03, 0.155), v(0.05, 0.06, 0.02), 0x241d18);
+    s.cuboid(head, v(0.07, 0.03, 0.155), v(0.05, 0.06, 0.02), 0x241d18);
+    let mouth = match pose {
+        Pose::Wave => (0.17f64, 0.07f64, -0.07f64),
+        _ => (0.12, 0.03, -0.09),
+    };
+    s.cuboid(head, v(0.0, mouth.2, 0.155), v(mouth.0, mouth.1, 0.02), 0x241d18);
     let arm = |sx: f64, elbow: V, hand: V, s: &mut Scene| {
         let sh = f.apply(v(sx, 1.42 + bob, 0.0));
         let el = f.apply(elbow + v(0.0, bob, 0.0));
@@ -277,6 +285,19 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         .spin(v(0.0, 1.1, 0.0))
         .bob(0.05, 0.6);
     s.prop(&hero, ts);
+    // Orbiting MG dots around the hero.
+    for k in 0..10 {
+        let a = ts * 1.3 + k as f64 * (2.0 * PI / 10.0);
+        let col = if k % 2 == 0 { 0xffd9a0 } else { 0xe75a27 };
+        s.ball(
+            Frame::default(),
+            v(0.88 * a.sin(), 1.62 + 0.10 * (ts * 2.0 + k as f64).sin(), 0.88 * a.cos()),
+            v(0.06, 0.06, 0.06),
+            col,
+            Basis::default(),
+            6,
+        );
+    }
     let drone = Prop::new("assets/flange.obj", 0x2ea6a0)
         .scale(v(0.16, 0.16, 0.16))
         .fix(rx(-PI / 2.0))

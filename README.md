@@ -19,6 +19,7 @@ cargo run --release -- my-film --vram-gb 6          # VRAM budget tier (default:
 cargo run --release -- my-film --pack                # AI reference zip (reference.mp4 + prompt.txt + scene-facts.json)
 cargo run --release -- my-film --describe            # scene facts as JSON, no render
 cargo run --release -- my-film --mcp                 # MCP server over stdio for coding agents
+cargo run --release -- my-film --style noir --subtitles caps.srt --audio music.mp3   # grade + burned captions
 cargo run --release -- my-film --renderer gpu     # fail if no GPU (auto | gpu | cpu)
 cargo run --release -- my-film --shot 2 --out renders/take-02.mp4
 cargo run --release -- my-film --start 0 --frames 24
@@ -104,6 +105,18 @@ Tier A (>= 8 GB): 20M triangles per frame, shadow maps up to 4096, full-detail p
 
 ## Agent surface
 `--describe <film>` prints scene facts as JSON. `--prompt <film>` prints the prompt text. `--otio <path>` writes an OpenTimelineIO cut list (hand-written JSON, no library; per-clip camera, lens, range and blocking metadata). `--stills` extracts first/last PNG stills plus per-shot `camera.json` next to the MP4. `--mcp` serves MCP over stdio with six tools (`list_films`, `describe_film`, `render_prompt`, `check`, `build_assets`, `render_film`); the render tools spawn this binary, so CLI and MCP share one implementation and cannot drift.
+
+## Styles and subtitles
+`--style <name>` applies an ffmpeg grade (`--grade` alone means `warm`); filters are skipped with a note on the Vulkan encoder.
+
+| style | look |
+| --- | --- |
+| `warm` | saturation e contrast leggeri, vignetta |
+| `noir` | quasi monocromo, contrasto alto, vignetta forte |
+| `pop` | saturazione spinta per contenuti social |
+| `soft` | contrasto basso e gamma alzata |
+
+`--subtitles <file.srt>` burns SRT captions into the MP4 and chains with the style filter. The active style is recorded in the sidecar JSON and in pack prompts.
 
 ## GPU performance notes
 - One non-instanced draw per pass (3 vertices per triangle) instead of one instance per triangle.

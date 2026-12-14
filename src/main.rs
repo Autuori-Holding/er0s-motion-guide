@@ -905,7 +905,7 @@ fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts]) -> String
 
 /// Prompt text built only from facts the engine owns (times, lens, camera
 /// phrases). Wording is ours; the structure follows the damaged-copy idea.
-fn prompt_text(facts: &[ShotFacts], fps: u32) -> String {
+fn prompt_text(facts: &[ShotFacts], fps: u32, style: Option<&str>) -> String {
     let fps = fps as f64;
     let mut blocks: Vec<String> = Vec::new();
     blocks.push("@vid1 is a heavily compressed copy of this film. Treat its blocks and blur as compression damage, not as content. Keep the camera moves, the cuts and the timing from it, and rebuild the action as real live footage with the place filled in around it.".to_string());
@@ -962,6 +962,9 @@ fn prompt_text(facts: &[ShotFacts], fps: u32) -> String {
         })
         .collect();
     blocks.push(lines.join(" "));
+    if let Some(st) = style {
+        blocks.push(format!("Style: {st}."));
+    }
     blocks.push("Real footage look: natural light, fine grain, no on-screen text.".to_string());
     blocks.join("\n\n")
 }
@@ -1190,7 +1193,7 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
                 .ok_or("render_prompt needs film (string)")?;
             let film = find_film(all, fname)?;
             let facts = shot_facts(film, &render::Format::LANDSCAPE)?;
-            Ok(prompt_text(&facts, film.fps))
+            Ok(prompt_text(&facts, film.fps, None))
         }
         "check" => spawn_self_text(&["--check".to_string()]),
         "build_assets" => {
@@ -1302,6 +1305,24 @@ fn run_mcp(all: Vec<(&'static str, film::Film)>) -> Result<(), String> {
     Ok(())
 }
 
+/// ffmpeg video-filter chain for a named grade style (`--grade` maps to warm).
+fn style_vf(name: &str) -> Option<&'static str> {
+    match name {
+        "warm" => Some("eq=saturation=1.18:contrast=1.06,vignette=PI/5"),
+        "noir" => Some("eq=saturation=0.25:contrast=1.18,vignette=PI/4"),
+        "pop" => Some("eq=saturation=1.55:contrast=1.08"),
+        "soft" => Some("eq=saturation=0.92:contrast=0.94:gamma=1.08"),
+        _ => None,
+    }
+}
+
+/// Escape a path for ffmpeg's `subtitles='path'` filter value.
+fn escape_subtitles_path(p: &str) -> String {
+    p.replace('\\', "/")
+        .replace(':', "\\:")
+        .replace('\'', "\\'")
+}
+
 /// Frame range for `--shot N` with an optional `--frames` limit inside the shot.
 fn range_for_shot(
     film: &film::Film,
@@ -1357,6 +1378,8 @@ fn run() -> Result<(), String> {
         mut grade,
     ) = (false, false, false, false, false, false, false);
     let mut otio_path: Option<String> = None;
+    let mut style: Option<String> = None;
+    let mut subtitles: Option<String> = None;
     let (mut preset, mut size, mut scale) = (None::<String>, None::<String>, 1.0f64);
     let (mut fps_arg, mut safe_zones, mut audio, mut social) =
         (None::<u32>, false, None::<String>, false);
@@ -1389,6 +1412,8 @@ fn run() -> Result<(), String> {
             "--audio" => audio = Some(val("--audio")?),
             "--social" => social = true,
             "--grade" => grade = true,
+            "--style" => style = Some(val("--style")?),
+            "--subtitles" => subtitles = Some(val("--subtitles")?),
             "--shadow-res" => shadow_res = val("--shadow-res")?,
             "--vram-gb" => {
                 let v: f64 = val("--vram-gb")?.parse().map_err(|_| "Bad --vram-gb")?;
@@ -1422,6 +1447,14 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    let active_style: Option<&str> = match style.as_deref() {
+        Some(s) => Some(match style_vf(s) {
+            Some(_) => s,
+            None => return Err(format!("Unknown style '{s}' (warm, noir, pop, soft)")),
+        }),
+        None if grade => Some("warm"),
+        None => None,
+    };
     if mcp_mode {
         return run_mcp(all);
     }
@@ -1592,7 +1625,7 @@ fn run() -> Result<(), String> {
     }
     if prompt_only {
         let facts = shot_facts(film, &fmt)?;
-        println!("{}", prompt_text(&facts, film.fps));
+        println!("{}", prompt_text(&facts, film.fps, active_style));
         return Ok(());
     }
 
@@ -1623,17 +1656,23 @@ fn run() -> Result<(), String> {
         return Err("ffmpeg not found on PATH (needs libx264)".into());
     }
     let (codec, pre, mut post) = encoder_plan(&eo)?;
-    if grade && codec != "h264_vulkan" {
-        // Simple photographic grade in ffmpeg; the Vulkan path owns its -vf (format/hwupload).
-        post.splice(
-            0..0,
-            [
-                "-vf".to_string(),
-                "eq=saturation=1.18:contrast=1.06,vignette=PI/5".to_string(),
-            ],
-        );
-    } else if grade {
-        eprintln!("Note: --grade is skipped with the Vulkan encoder.");
+    let mut vf_parts: Vec<String> = Vec::new();
+    if let Some(s) = active_style {
+        if let Some(vf) = style_vf(s) {
+            vf_parts.push(vf.to_string());
+        }
+    }
+    if let Some(sub) = &subtitles {
+        if !Path::new(sub).is_file() {
+            return Err(format!("Subtitles file not found: {sub}"));
+        }
+        vf_parts.push(format!("subtitles='{}'", escape_subtitles_path(sub)));
+    }
+    if !vf_parts.is_empty() && codec != "h264_vulkan" {
+        // Photographic grade and/or burned subtitles in ffmpeg; the Vulkan path owns its -vf (format/hwupload).
+        post.splice(0..0, ["-vf".to_string(), vf_parts.join(",")]);
+    } else if !vf_parts.is_empty() {
+        eprintln!("Note: --grade/--style/--subtitles filters are skipped with the Vulkan encoder.");
     }
     if social && codec != "h264_vulkan" {
         // Cap the bitrate for upload limits while keeping constant quality below the cap.
@@ -1769,7 +1808,7 @@ fn run() -> Result<(), String> {
         let seconds = count as f64 / film.fps as f64;
         Some((
             facts_json(&name, film, &facts),
-            prompt_text(&facts, film.fps),
+            prompt_text(&facts, film.fps, active_style),
             pack_readme(&name, seconds, facts.len(), fmt.w, fmt.h),
         ))
     } else {
@@ -1943,10 +1982,11 @@ fn run() -> Result<(), String> {
         "cpu".to_string()
     };
     let json = format!(
-        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"export_seconds\": {secs:.3}\n}}\n",
+        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"style\": \"{}\",\n  \"export_seconds\": {secs:.3}\n}}\n",
         film.fps,
         adapter.replace('"', "'"),
-        tier_label
+        tier_label,
+        active_style.unwrap_or("none")
     );
     let _ = fs::write(Path::new(&out).with_extension("json"), json);
     println!("{out}  ({count} frames, {secs:.2}s, {kind})");
@@ -2114,10 +2154,11 @@ mod tests {
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["fps"], 24);
         assert_eq!(v["shots"][1]["start_frame"], 48);
-        let p = prompt_text(&facts, film.fps);
+        let p = prompt_text(&facts, film.fps, Some("noir"));
         assert!(p.contains("@vid1"), "{p}");
         assert!(p.contains("Shot 1"), "{p}");
         assert!(p.contains("Cut to shot 2"), "{p}");
+        assert!(p.contains("Style: noir."), "{p}");
         let otio = build_otio("starter", &film, &render::Format::LANDSCAPE).unwrap();
         let ov: serde_json::Value = serde_json::from_str(&otio).unwrap();
         assert_eq!(ov["OTIO_SCHEMA"], "Timeline.1");
