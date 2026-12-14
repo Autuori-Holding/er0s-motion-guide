@@ -107,6 +107,19 @@ Easing per key (applies to the move to the next key): `Linear`, `In`, `Out`, `In
 Keys can also carry `.rot(v(rx, ry, rz))` in radians and `.scale(v(..))`. Before the first key and after the
 last key the pose is held. `props-demo` shows a hovering spinner and a looping patrol.
 
+## Characters, skeleton and clips
+
+Characters are reusable assets, independent of any single film. `src/character.rs` holds `CharacterSpec` (name, species, height, build, skin/hair/shirt/pants/shoe colours, hair style) with presets `marco`, `luca`, `sofia`, `nino` and the cat `micio`; specs validate and round-trip as JSON via `to_json`/`from_json`. `src/skeleton.rs` computes world joints (pelvis, spine, neck, head, shoulders, elbows, hands, hips, knees, feet) from joint angles for standing or sitting builds. `src/animation.rs` is the clip library — `Idle`, `Walk` and `Carry` (distance-driven, so previews and exports agree), `Wave`, `Talk`, `Point`, `SitTalk`, `Reach`, `Drink`, `AngryPoint`, `Laugh` — with smooth `transition` blends between clips. `src/face.rs` draws expressions (`Neutral`, `Happy`, `Angry`, `Surprised`, `Sad`, `Innocent`), blinking and mouth openness for speech. `draw` returns the skeleton, so props can follow the hands: the demo carrier's crate and the cafe sketch's cup are placed from the rig.
+
+`cafe-sketch` is the first end-to-end short: 20 seconds, four shots, two seated characters at a cafe table. Marco orders, Luca reaches over and drinks from the wrong cup, Marco reacts angrily, and both finish laughing; the beat timeline and dialogue live in `src/films/cafe_sketch.rs` (`script()`).
+
+```sh
+cargo run --release -- cafe-sketch --score --subtitles dialoghi.srt   # 20s sketch with soundtrack
+cargo run --release -- demo-reel                                      # plaza cast on the same engine
+```
+
+Not yet built (planned roadmap): free-text story direction, recorded/synthesised character voices with lip-sync audio, glTF 2.0 import for externally rigged models, and an interactive studio editor. The engine above is the local, deterministic core those layers will drive.
+
 ## VRAM budgets
 `--vram-gb N` selects a budget tier. Without it, the adapter kind decides (integrated GPUs get Tier C; anything else gets the prudent Tier B).
 Tier A (>= 8 GB): 20M triangles per frame, shadow maps up to 4096, full-detail props. Tier B (6 GB): 8M triangles, shadow maps up to 2048, props decimated to 50% on rebuild. Tier C (< 6 GB): 2M triangles, planar shadows only, props decimated to 20%. With `--renderer auto`, a software adapter goes straight to the CPU rasteriser. Asset builds close the loop on the per-asset cap (budget/4) with extra `decimate(ratio=...)` passes until the counted triangles fit.
@@ -188,4 +201,4 @@ first, so a looped patrol has no corner at the seam. The spline follows key time
 - `src/films/`: your films, auto-registered by `build.rs`.
 
 ## Status
-Verified locally and in CI: unit tests in debug and release (52 CPU / 55 GPU), end-to-end matrices of 88, 19 and 16 cases (123 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, smoke-tests the packaged binaries, and compile-checks both feature sets for wasm32-unknown-unknown.
+Verified locally and in CI: unit tests in debug and release (65 CPU / 68 GPU), end-to-end matrices of 88, 19 and 16 cases (123 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, smoke-tests the packaged binaries, and compile-checks both feature sets for wasm32-unknown-unknown.

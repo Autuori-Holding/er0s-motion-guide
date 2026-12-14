@@ -1,4 +1,6 @@
 use crate::anim::{Ease, Key, Prop, Track};
+use crate::animation::{carry_pose, sample, walk_pose, Clip};
+use crate::character::{draw as draw_character, CharacterSpec};
 use crate::film::{Beat, Film, Shot};
 use crate::math::*;
 use crate::scene::*;
@@ -111,24 +113,15 @@ fn stall(s: &mut Scene, x: f64, z: f64, yaw: f64) {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Pose {
-    Walk,
-    Carry,
-    Wave,
-    Idle,
-}
-
 struct Actor {
     x: f64,
     z: f64,
-    move_yaw: f64,
     face_yaw: f64,
     head_yaw: f64,
     dist: f64,
     speed: f64,
     phase: f64,
-    col: u32,
+    spec: CharacterSpec,
 }
 
 fn angle_diff(from: f64, to: f64) -> f64 {
@@ -141,73 +134,21 @@ fn angle_diff(from: f64, to: f64) -> f64 {
     d
 }
 
-fn person(s: &mut Scene, a: &Actor, pose: Pose, t: f64) {
-    let fwd = v(a.move_yaw.sin(), 0.0, a.move_yaw.cos());
-    let side = v(a.move_yaw.cos(), 0.0, -a.move_yaw.sin());
-    // Walk cycle from travelled distance: preview and export agree by construction.
-    let phase = 2.0 * PI * a.dist / 0.82 + a.phase;
-    let swing = if a.speed > 0.01 { 0.5 * phase.sin() } else { 0.0 };
-    let bob = if a.speed > 0.01 {
-        0.03 * (0.5 - 0.5 * (2.0 * phase).cos())
-    } else {
-        0.004 * (t * 0.9 + a.phase).sin()
+fn person(s: &mut Scene, a: &Actor, clip: Clip, t: f64) {
+    // Character engine: the clip library owns the pose, the skeleton owns the
+    // joints, and the crate (below) follows the actual hands.
+    let mut pose = match clip {
+        Clip::Walk => walk_pose(a.dist, a.phase, a.speed > 0.01),
+        Clip::Carry => carry_pose(a.dist, a.phase, a.speed > 0.01),
+        other => sample(other, t, a.phase),
     };
-    let f = Frame::default().at(v(a.x, 0.0, a.z), ry(a.face_yaw));
-    s.group = LEAD;
-    for (sd, sign) in [(-0.12f64, 1.0f64), (0.12, -1.0)] {
-        let ang = swing * sign;
-        let hip = v(a.x, 0.0, a.z) + side * sd + v(0.0, 0.85 + bob, 0.0);
-        let foot = hip + fwd * (0.85 * ang.sin()) + v(0.0, -0.85 * ang.cos(), 0.0);
-        s.tube(hip, foot, 0.09, 0.07, 0x2e2a33, 6, 1.0);
-    }
-    s.cuboid(f, v(0.0, 1.18 + bob, 0.0), v(0.44, 0.68, 0.26), a.col);
-    let head = f.at(v(0.0, 1.74 + bob, 0.0), ry(a.head_yaw - a.face_yaw));
-    s.cuboid(head, v(0.0, 0.0, 0.0), v(0.30, 0.34, 0.30), 0xd9a066);
-    s.cuboid(head, v(0.0, 0.20, 0.0), v(0.32, 0.10, 0.32), 0x3a2e26);
-    // Face: eyes always; mouth shape follows the pose.
-    s.cuboid(head, v(-0.07, 0.03, 0.155), v(0.05, 0.06, 0.02), 0x241d18);
-    s.cuboid(head, v(0.07, 0.03, 0.155), v(0.05, 0.06, 0.02), 0x241d18);
-    let mouth = match pose {
-        Pose::Wave => (0.17f64, 0.07f64, -0.07f64),
-        _ => (0.12, 0.03, -0.09),
-    };
-    s.cuboid(head, v(0.0, mouth.2, 0.155), v(mouth.0, mouth.1, 0.02), 0x241d18);
-    let arm = |sx: f64, elbow: V, hand: V, s: &mut Scene| {
-        let sh = f.apply(v(sx, 1.42 + bob, 0.0));
-        let el = f.apply(elbow + v(0.0, bob, 0.0));
-        let ha = f.apply(hand + v(0.0, bob, 0.0));
-        s.tube(sh, el, 0.065, 0.055, a.col, 6, 1.0);
-        s.tube(el, ha, 0.055, 0.045, a.col, 6, 1.0);
-    };
-    match pose {
-        Pose::Walk => {
-            for (sx, sign) in [(-0.29f64, -1.0f64), (0.29, 1.0)] {
-                let sw = swing * sign;
-                arm(
-                    sx,
-                    v(sx, 1.42 - 0.30 * sw.cos(), 0.30 * sw.sin()),
-                    v(sx, 1.42 - 0.58 * sw.cos(), 0.58 * sw.sin()),
-                    s,
-                );
-            }
-        }
-        Pose::Carry => {
-            for sx in [-0.29f64, 0.29] {
-                arm(sx, v(sx * 1.15, 1.10, 0.30), v(sx * 0.55, 0.96, 0.46), s);
-            }
-            s.cuboid(f, v(0.0, 1.02 + bob, 0.48), v(0.52, 0.34, 0.38), 0xa8763e);
-            s.cuboid(f, v(0.0, 1.22 + bob, 0.48), v(0.56, 0.07, 0.42), 0x77593d);
-        }
-        Pose::Wave => {
-            let w = (t * 5.2 + a.phase).sin();
-            arm(0.29, v(0.42, 1.70, 0.04), v(0.46 + 0.10 * w, 2.02, 0.06 + 0.08 * w), s);
-            arm(-0.29, v(-0.36, 1.14, 0.02), v(-0.34, 0.86, 0.06), s);
-        }
-        Pose::Idle => {
-            let sway = 0.03 * (t * 0.8 + a.phase).sin();
-            arm(-0.29, v(-0.36, 1.14 + sway, 0.02), v(-0.34, 0.86 + sway, 0.05), s);
-            arm(0.29, v(0.36, 1.14 - sway, 0.02), v(0.34, 0.86 - sway, 0.05), s);
-        }
+    pose.head_yaw = a.head_yaw - a.face_yaw;
+    let sk = draw_character(s, &a.spec, v(a.x, 0.0, a.z), a.face_yaw, &pose, t);
+    if matches!(clip, Clip::Carry) {
+        let mid = sk.hand_l.lerp(sk.hand_r, 0.5) + v(0.0, 0.10, 0.0);
+        let f = Frame::default().at(mid, ry(a.face_yaw));
+        s.cuboid(f, O, v(0.52, 0.34, 0.38), 0xa8763e);
+        s.cuboid(f, v(0.0, 0.20, 0.0), v(0.56, 0.07, 0.42), 0x77593d);
     }
 }
 
@@ -332,15 +273,14 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         &Actor {
             x: a_pos.x,
             z: a_pos.z,
-            move_yaw: a_yaw,
             face_yaw: a_yaw,
             head_yaw: a_yaw + 0.35 * angle_diff(a_yaw, centre_yaw(a_pos.x, a_pos.z)),
             dist: a_dist,
             speed: 1.152,
             phase: 0.0,
-            col: 0xc74b2e,
+            spec: CharacterSpec::actor_with_shirt(0xc74b2e),
         },
-        Pose::Walk,
+        Clip::Walk,
         ts,
     );
     person(
@@ -348,15 +288,14 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         &Actor {
             x: b_x,
             z: 3.4,
-            move_yaw: -PI / 2.0,
             face_yaw: centre_yaw(b_x, 3.4),
             head_yaw: centre_yaw(b_x, 3.4),
             dist: ts,
             speed: 1.0,
             phase: 1.7,
-            col: 0x2e6fc7,
+            spec: CharacterSpec::actor_with_shirt(0x2e6fc7),
         },
-        Pose::Carry,
+        Clip::Carry,
         ts,
     );
     person(
@@ -364,15 +303,14 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         &Actor {
             x: 2.7,
             z: 3.4,
-            move_yaw: 0.0,
             face_yaw: centre_yaw(2.7, 3.4),
             head_yaw: centre_yaw(2.7, 3.4),
             dist: 0.0,
             speed: 0.0,
             phase: 0.0,
-            col: 0x3f8a4d,
+            spec: CharacterSpec::actor_with_shirt(0x3f8a4d),
         },
-        Pose::Wave,
+        Clip::Wave,
         ts,
     );
     let d_face = centre_yaw(3.3, -2.7);
@@ -381,15 +319,14 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         &Actor {
             x: 3.3,
             z: -2.7,
-            move_yaw: 0.0,
             face_yaw: d_face,
             head_yaw: d_face + 0.4 * (ts * 0.45).sin(),
             dist: 0.0,
             speed: 0.0,
             phase: 2.2,
-            col: 0xd9a03d,
+            spec: CharacterSpec::actor_with_shirt(0xd9a03d),
         },
-        Pose::Idle,
+        Clip::Idle,
         ts,
     );
 }

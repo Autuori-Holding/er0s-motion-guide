@@ -1,5 +1,8 @@
 mod anim;
+mod animation;
+mod character;
 mod eyes;
+mod face;
 mod film;
 mod films;
 #[cfg(feature = "gpu")]
@@ -11,6 +14,7 @@ mod render;
 mod scene;
 mod score;
 mod shotqa;
+mod skeleton;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
