@@ -1,0 +1,401 @@
+use crate::film::Film;
+use crate::math::*;
+use crate::scene::{Face, Scene};
+
+/// Output size in pixels. Both sides are even so yuv420p works.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Format { pub w: usize, pub h: usize }
+
+impl Format {
+    pub const LANDSCAPE: Format = Format { w: 1920, h: 1080 };
+    pub const VERTICAL: Format = Format { w: 1080, h: 1920 };
+    pub const SQUARE: Format = Format { w: 1080, h: 1080 };
+
+    /// Scale both sides and round to even numbers (minimum 64).
+    pub fn scaled(self, s: f64) -> Format {
+        let even = |x: usize| (((x as f64 * s) / 2.0).round() as usize * 2).max(64);
+        Format { w: even(self.w), h: even(self.h) }
+    }
+}
+
+/// Per-frame triangle limit (the original engine stopped at 4 million). Each triangle costs about
+/// 80 bytes of RAM while a frame is queued, so 20 million is about 1.6 GB per queued frame.
+pub const MAX_TRIANGLES: usize = 20_000_000;
+
+/// Kind of GPU adapter, mirrored from wgpu so the CPU-only build stays free of wgpu types.
+/// Variants are constructed only in the GPU build (`gpu.rs`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[allow(dead_code)]
+pub enum GpuKind { Discrete, Integrated, Virtual, Software, Unknown }
+
+/// VRAM tiers. A allows the full scene cap with large shadow maps, B is the
+/// prudent 6 GB default, C is for small or shared-memory GPUs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Tier { A, B, C }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Budget {
+    pub tier: Tier,
+    /// Hard per-frame triangle cap for GPU renders (`MAX_TRIANGLES` on Tier A).
+    pub max_triangles: usize,
+    /// Largest shadow-map resolution allowed on this tier.
+    pub shadow_cap: u32,
+    /// Tier C renders planar shadows only.
+    pub planar_only: bool,
+}
+
+impl Budget {
+    /// Explicit VRAM in GB wins. Without it, integrated adapters get Tier C
+    /// and every other case gets the prudent Tier B.
+    pub fn resolve(vram_gb: Option<f64>, kind: Option<GpuKind>) -> Budget {
+        if let Some(gb) = vram_gb {
+            if gb >= 8.0 { return Budget { tier: Tier::A, max_triangles: MAX_TRIANGLES, shadow_cap: 4096, planar_only: false }; }
+            if gb >= 6.0 { return Budget { tier: Tier::B, max_triangles: 8_000_000, shadow_cap: 2048, planar_only: false }; }
+            return Budget { tier: Tier::C, max_triangles: 2_000_000, shadow_cap: 2048, planar_only: true };
+        }
+        match kind {
+            Some(GpuKind::Integrated) => Budget { tier: Tier::C, max_triangles: 2_000_000, shadow_cap: 2048, planar_only: true },
+            _ => Budget { tier: Tier::B, max_triangles: 8_000_000, shadow_cap: 2048, planar_only: false },
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self.tier { Tier::A => "a", Tier::B => "b", Tier::C => "c" }
+    }
+
+    /// Initial decimation ratio applied when (re)building Sculta props on this tier.
+    pub fn initial_decimate(&self) -> Option<f64> {
+        match self.tier { Tier::A => None, Tier::B => Some(0.5), Tier::C => Some(0.2) }
+    }
+
+    /// Per-asset triangle ceiling for the closed-loop decimation in `--assets`.
+    pub fn asset_cap(&self) -> usize { self.max_triangles / 4 }
+
+    /// Queued scenes between sampler and GPU. Each queued scene costs about
+    /// 80 bytes of RAM per triangle, so large budgets keep the queue shallow.
+    /// Called only from the GPU producer thread.
+    #[allow(dead_code)]
+    pub fn queue_depth(&self) -> usize { if self.max_triangles > 2_000_000 { 1 } else { 3 } }
+}
+
+/// Per-frame camera and look constants (same data the C++ `Constants` carried).
+#[derive(Clone, Copy)]
+pub struct Cam {
+    pub eye: V, pub right: V, pub up: V, pub forward: V, pub sun: V,
+    pub sky: V, pub horizon: V,
+    pub focal: f64, pub far_fog: f64, pub dist: f64, pub near_z: f64,
+    pub shadows: bool,
+    pub width: usize,
+    pub height: usize,
+    /// 0 shaded, 1 wire, 2 depth, 3 ids
+    pub layer: u32,
+}
+
+pub fn sample(film: &Film, f: u32, layer: u32, clean: bool, fmt: &Format, max_triangles: usize) -> Result<(Cam, Vec<Face>), String> {
+    let mut t = film.beat(f)?;
+    let mut s = Scene::new(clean);
+    (film.shots[t.shot].stage)(&mut s, &mut t);
+    let forward = (s.look - s.cam).unit();
+    let mut right = forward.cross(Y).unit();
+    let mut up = right.cross(forward);
+    if !(right.len() > 0.99 && s.lens > 0.0 && s.far_fog > 0.0 && s.sun.len() > 1e-6 && s.roll.is_finite()) {
+        return Err("Choose a valid lens, sun and camera. Avoid looking straight up or down.".into());
+    }
+    right = right * s.roll.cos() + up * s.roll.sin();
+    up = right.cross(forward);
+    if s.triangles.len() > max_triangles {
+        return Err(format!("Too many triangles ({} > {max_triangles}). Reduce the scene or raise --vram-gb.", s.triangles.len()));
+    }
+    let sun = s.sun.unit();
+    let cam = Cam {
+        eye: s.cam, right, up, forward, sun,
+        sky: s.high, horizon: s.low,
+        // The lens is defined on the long side of the frame (36 mm gate), so a landscape frame
+        // matches the original and a vertical frame keeps the same vertical field of view.
+        focal: s.lens * fmt.w.max(fmt.h) as f64 / 36.0,
+        far_fog: s.far_fog,
+        dist: (s.look - s.cam).len(),
+        near_z: 0.035,
+        shadows: t.shadows && sun.y > 0.0001,
+        width: fmt.w,
+        height: fmt.h,
+        layer,
+    };
+    Ok((cam, s.triangles))
+}
+
+fn matte(g: u32) -> V {
+    match g {
+        0 | 11 => v(0.0, 0.0, 0.0),
+        1 => v(26.0, 38.0, 51.0),
+        2 | 3 => v(219.0, 71.0, 43.0),
+        4..=7 => v(255.0, 203.0, 108.0),
+        8 => v(41.0, 217.0, 212.0),
+        9 => v(46.0, 120.0, 189.0),
+        10 | 14 => v(130.0, 76.0, 163.0),
+        12 => v(82.0, 148.0, 171.0),
+        _ => v(240.0, 117.0, 33.0),
+    }
+}
+
+fn channel(x: f64) -> u8 { x.clamp(0.0, 255.0) as u8 }
+
+pub struct Raster {
+    cam: Cam,
+    w: usize,
+    h: usize,
+    inv_depth: Vec<f32>,
+    pub rgb: Vec<u8>,
+}
+
+impl Raster {
+    pub fn new() -> Self {
+        let cam = Cam {
+            eye: O, right: X, up: Y, forward: Z, sun: Y, sky: O, horizon: O,
+            focal: 1.0, far_fog: 1.0, dist: 1.0, near_z: 0.035, shadows: false, width: 1, height: 1, layer: 0,
+        };
+        Raster { cam, w: 0, h: 0, inv_depth: Vec::new(), rgb: Vec::new() }
+    }
+
+    fn ensure(&mut self, w: usize, h: usize) {
+        if self.w != w || self.h != h {
+            self.w = w;
+            self.h = h;
+            self.inv_depth = vec![0.0; w * h];
+            self.rgb = vec![0; w * h * 3];
+        }
+    }
+
+    fn put(&mut self, i: usize, c: V) {
+        let p = &mut self.rgb[3 * i..3 * i + 3];
+        p[0] = channel(c.x); p[1] = channel(c.y); p[2] = channel(c.z);
+    }
+
+    fn clear(&mut self) {
+        self.inv_depth.iter_mut().for_each(|d| *d = 0.0);
+        let c = self.cam;
+        if c.layer >= 2 { self.rgb.iter_mut().for_each(|b| *b = 0); return; }
+        for y in 0..self.h {
+            let a = c.forward.y + c.up.y * (self.h as f64 * 0.5 - y as f64) / c.focal;
+            let dx = c.right.y / c.focal;
+            if c.layer == 1 || dx == 0.0 {
+                let row = if c.layer == 1 { v(11.0, 16.0, 21.0) } else { vmix(c.horizon, c.sky, sat(a * 1.8)) };
+                for x in 0..self.w { self.put(y * self.w + x, row); }
+            } else {
+                for x in 0..self.w {
+                    let m = sat((a + dx * (x as f64 - self.w as f64 * 0.5)) * 1.8);
+                    self.put(y * self.w + x, vmix(c.horizon, c.sky, m));
+                }
+            }
+        }
+    }
+
+    fn camera(&self, world: V) -> V {
+        let p = world - self.cam.eye;
+        v(p.dot(self.cam.right), p.dot(self.cam.up), p.dot(self.cam.forward))
+    }
+
+    fn project(&self, p: V) -> V {
+        let f = self.cam.focal / p.z;
+        v(self.w as f64 * 0.5 + f * p.x, self.h as f64 * 0.5 - f * p.y, 1.0 / p.z)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn triangle(&mut self, a: V, b: V, c: V, color: V, g: u32, split_a: bool, split_c: bool, behind: bool) {
+        let (a, b, c) = (self.project(a), self.project(b), self.project(c));
+        let e = b - a;
+        let f = c - a;
+        let det = e.x * f.y - e.y * f.x;
+        if !det.is_finite() || det.abs() < 1e-10 { return; }
+        let left = a.x.min(b.x).min(c.x).max(0.0);
+        let top = a.y.min(b.y).min(c.y).max(0.0);
+        let rightmost = a.x.max(b.x).max(c.x).min(self.w as f64 - 1.0);
+        let bottom = a.y.max(b.y).max(c.y).min(self.h as f64 - 1.0);
+        if left > rightmost || top > bottom { return; }
+        let (x0, x1) = (left.ceil() as i32, rightmost as i32);
+        let (y0, y1) = (top.ceil() as i32, bottom as i32);
+        let (ux, uy, vx, vy) = (f.y / det, -f.x / det, -e.y / det, e.x / det);
+        let du = (ux.abs() + uy.abs()).max(1e-6);
+        let dv = (vx.abs() + vy.abs()).max(1e-6);
+        let dw = ((ux + vx).abs() + (uy + vy).abs()).max(1e-6);
+        let actor = (2..=9).contains(&g);
+        let cam = self.cam;
+        let ink = vmix(v(0.025, 0.049, 0.059), v(0.063, 0.109, 0.125), sat(color.x / 235.0)) * 255.0;
+        let line = if actor { vmix(matte(g), v(0.93, 0.96, 1.0) * 255.0, 0.47) } else { v(0.28, 0.46, 0.53) * 255.0 };
+        for y in y0..=y1 {
+            let mut u = ux * (x0 as f64 - a.x) + uy * (y as f64 - a.y);
+            let mut w = vx * (x0 as f64 - a.x) + vy * (y as f64 - a.y);
+            for x in x0..=x1 {
+                let (cu, cv) = (u, w);
+                u += ux; w += vx;
+                if cu < -1e-9 || cv < -1e-9 || cu + cv > 1.000000001 { continue; }
+                let i = y as usize * self.w + x as usize;
+                let inv = (a.z + e.z * cu + f.z * cv) as f32;
+                if !(inv > self.inv_depth[i]) { continue; }
+                self.inv_depth[i] = inv;
+                let inv = inv as f64;
+                match cam.layer {
+                    0 => {
+                        let mut m = 1.0 / (1.0 + cam.far_fog * inv);
+                        m = m * m * (2.0 - m);
+                        if g == 0 { m = sat(m * 1.7); }
+                        self.put(i, vmix(color, cam.horizon, m));
+                    }
+                    1 => {
+                        let mut d = (1.0 - cu - cv) / dw;
+                        if !split_a { d = d.min(cu / du); }
+                        if !split_c { d = d.min(cv / dv); }
+                        if behind { d = 0.0; }
+                        let fade = 1.0 - 0.94 * smooth(1.5, 6.0, 1.0 / (inv * cam.dist));
+                        let weight = (1.0 - smooth(0.10, if actor { 1.15 } else { 0.72 }, d)) * fade;
+                        let col = vmix(ink, line, weight * if actor { 0.87 } else { 0.58 }) + v(0.5, 0.5, 0.5);
+                        self.put(i, col);
+                    }
+                    2 => {
+                        let k = 255.0 / (1.0 + (1.0 / (1.07 * cam.dist * inv)).powf(2.4));
+                        self.put(i, v(k + 0.5, k + 0.5, k + 0.5));
+                    }
+                    _ => self.put(i, matte(g)),
+                }
+            }
+        }
+    }
+
+    fn draw(&mut self, t: &Face, shadow: bool) {
+        let cam = self.cam;
+        let (mut a, mut b, mut c) = (t.a, t.b, t.c);
+        let mut group = t.group;
+        let near = cam.near_z;
+        let color;
+        if shadow {
+            if group <= 1 || group == 10 || group == 11 || group == 13 || a.y > 9.0 || a.y < 0.015 { return; }
+            let cast = |s: &Self, p: V| s.camera(p - cam.sun * (p.y / cam.sun.y) + v(0.0, 0.004, 0.0));
+            a = cast(self, a); b = cast(self, b); c = cast(self, c);
+            if a.z.min(b.z).min(c.z) < near { return; }
+            color = v(74.0, 73.0, 76.0);
+            group = 0;
+        } else {
+            let mut col = rgb(t.col);
+            if t.col < 0x1000000 && cam.layer < 2 {
+                let mut n = (b - a).cross(c - a);
+                let sgn = if n.dot(a - cam.eye) > 0.0 { -1.0 } else { 1.0 };
+                n = n * (sgn / n.dot(n).sqrt().max(1e-10));
+                col = col * (0.52 + 0.14 * n.y + 0.47 * n.dot(cam.sun).max(0.0)) + v(3.0, 5.0, 8.0);
+            }
+            color = col;
+            a = self.camera(a); b = self.camera(b); c = self.camera(c);
+        }
+        if a.z >= near && b.z >= near && c.z >= near {
+            self.triangle(a, b, c, color, group, false, false, false);
+            return;
+        }
+        // Clip against the near plane before the perspective divide.
+        let mut pts = [O; 4];
+        let mut prev = c;
+        let mut count = 0usize;
+        for p in [a, b, c] {
+            if (prev.z >= near) != (p.z >= near) {
+                pts[count] = vmix(prev, p, (near - prev.z) / (p.z - prev.z));
+                count += 1;
+            }
+            if p.z >= near { pts[count] = p; count += 1; }
+            prev = p;
+        }
+        let behind = a.z.min(b.z).min(c.z) <= 0.0;
+        for k in 2..count {
+            self.triangle(pts[0], pts[k - 1], pts[k], color, group, k + 1 < count, k > 2, behind);
+        }
+    }
+
+    pub fn frame(&mut self, cam: &Cam, faces: &[Face]) {
+        self.ensure(cam.width, cam.height);
+        self.cam = *cam;
+        self.clear();
+        if cam.layer == 0 && cam.shadows {
+            for f in faces { self.draw(f, true); }
+        }
+        for f in faces { self.draw(f, false); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starter_frame0_renders_a_lit_orange_ball() {
+        let film = crate::films::starter::film();
+        let (cam, faces) = sample(&film, 0, 0, false, &Format::LANDSCAPE, MAX_TRIANGLES).unwrap();
+        let mut r = Raster::new();
+        r.frame(&cam, &faces);
+        let orange = r.rgb.chunks_exact(3)
+            .filter(|p| p[0] > 150 && p[1] < 130 && p[2] < 90 && p[0] as i32 - p[1] as i32 > 60)
+            .count();
+        assert!(orange > 3000, "orange pixels: {orange}");
+        assert!(r.rgb[..3] != [0, 0, 0], "sky should not be black");
+    }
+
+    #[test]
+    fn clean_pass_hides_subjects() {
+        let film = crate::films::starter::film();
+        let (_, with) = sample(&film, 0, 0, false, &Format::LANDSCAPE, MAX_TRIANGLES).unwrap();
+        let (_, without) = sample(&film, 0, 0, true, &Format::LANDSCAPE, MAX_TRIANGLES).unwrap();
+        assert!(with.len() > without.len());
+    }
+
+    #[test]
+    fn vertical_frame_keeps_the_lens_on_the_long_side() {
+        let film = crate::films::starter::film();
+        let (land, _) = sample(&film, 0, 0, false, &Format::LANDSCAPE, MAX_TRIANGLES).unwrap();
+        let (vert, _) = sample(&film, 0, 0, false, &Format::VERTICAL, MAX_TRIANGLES).unwrap();
+        assert!((land.focal - vert.focal).abs() < 1e-9, "{} vs {}", land.focal, vert.focal);
+        assert_eq!((vert.width, vert.height), (1080, 1920));
+    }
+
+    #[test]
+    fn vertical_render_has_the_right_buffer_size() {
+        let film = crate::films::starter::film();
+        let fmt = Format::VERTICAL.scaled(0.25);
+        assert_eq!(fmt, Format { w: 270, h: 480 });
+        let (cam, faces) = sample(&film, 0, 0, false, &fmt, MAX_TRIANGLES).unwrap();
+        let mut r = Raster::new();
+        r.frame(&cam, &faces);
+        assert_eq!(r.rgb.len(), 270 * 480 * 3);
+    }
+
+    #[test]
+    fn budget_tiers_follow_explicit_vram() {
+        assert_eq!(Budget::resolve(Some(16.0), None).tier, Tier::A);
+        assert_eq!(Budget::resolve(Some(8.0), None).max_triangles, MAX_TRIANGLES);
+        assert_eq!(Budget::resolve(Some(8.0), None).shadow_cap, 4096);
+        assert_eq!(Budget::resolve(Some(6.0), None).tier, Tier::B);
+        assert_eq!(Budget::resolve(Some(6.0), None).max_triangles, 8_000_000);
+        assert_eq!(Budget::resolve(Some(6.0), None).shadow_cap, 2048);
+        let c = Budget::resolve(Some(4.0), None);
+        assert_eq!((c.tier, c.max_triangles, c.planar_only), (Tier::C, 2_000_000, true));
+    }
+
+    #[test]
+    fn budget_defaults_without_explicit_vram() {
+        assert_eq!(Budget::resolve(None, Some(GpuKind::Integrated)).tier, Tier::C);
+        assert_eq!(Budget::resolve(None, Some(GpuKind::Discrete)).tier, Tier::B);
+        assert_eq!(Budget::resolve(None, Some(GpuKind::Virtual)).tier, Tier::B);
+        assert_eq!(Budget::resolve(None, None).tier, Tier::B);
+        // Explicit VRAM wins over the adapter kind.
+        assert_eq!(Budget::resolve(Some(8.0), Some(GpuKind::Integrated)).tier, Tier::A);
+    }
+
+    #[test]
+    fn budget_decimation_and_queue_follow_tier() {
+        let b = Budget::resolve(Some(6.0), None);
+        assert_eq!(b.initial_decimate(), Some(0.5));
+        assert_eq!(b.asset_cap(), 2_000_000);
+        assert_eq!(b.queue_depth(), 1);
+        assert_eq!(b.label(), "b");
+        let c = Budget::resolve(Some(4.0), None);
+        assert_eq!(c.initial_decimate(), Some(0.2));
+        assert_eq!(c.asset_cap(), 500_000);
+        assert_eq!(c.queue_depth(), 3);
+        assert_eq!(Budget::resolve(Some(8.0), None).initial_decimate(), None);
+    }
+}

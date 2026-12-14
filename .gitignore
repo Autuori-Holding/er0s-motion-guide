@@ -1,0 +1,6 @@
+target/
+renders/
+.build/
+assets/*.obj
+dist/
+er0s-motion-guide-*.zip

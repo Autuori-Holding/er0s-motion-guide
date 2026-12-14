@@ -1,0 +1,11 @@
+# Registro delle richieste: er0s-motion-guide
+
+| Id | Stato | Richiesta | Prova | Chi |
+|---|---|---|---|---|
+| d8893c2c | provata | Fix shader GPU: rinomina variabile riservata meta negli shader WGSL e prova render GPU dal vivo | Render GPU starter 24 frame 480x270 su RTX 5060 Vulkan, shadow map 12 frame, depth 6 frame; PSNR medio CPU contro GPU 52.0 dB; parsing naga OK su preview e combinazione shadowmap | er0s-motion-guide-opencode |
+| 483f71d0 | provata | Impacchetta binario Sculta nativo v0.4.7 con checksum verificato accanto all'eseguibile | Sculta v0.4.7 scaricato in cache con SHA-256 verificato 6372c368; layout dist con binario affiancato usato da props-demo senza sculta in PATH; CI pinnata v0.4.7 con verifica checksum su ogni OS | er0s-motion-guide-opencode |
+| 92d5290d | provata | Tier VRAM adattivi: flag --vram-gb, cap triangoli e shadow per tier, adapter software su CPU in auto | --check tier b di default e tier a con vram-gb 16; GPU cap 8000000 nel JSON; tier c plane forzato cap 2000000; nota cap ombre 2048; valori 0 NaN 999 rifiutati exit 1; 3 test budget verdi | er0s-motion-guide-opencode |
+| 6cc78092 | provata | Decimazione chiusa in assets: conteggio triangoli OBJ e rebuild con decimate(ratio) sotto budget, build automatica se stale | Cache e2e: auto-build da OBJ assente 336 triangoli, skip da fresco, rebuild stale 134 triangoli, assets pieno 672; loop oltre cap su copia con cap forzato 100 converge a 100, cap 10 errore esplicito e | er0s-motion-guide-opencode |
+| bf1be433 | provata | CI: asserzioni ffprobe, pacchetto unico con Sculta e smoke test props-demo | YAML valida; asserzioni ffprobe simulate 1920,1080,24/1,96 e 540,960,30/1; smoke pacchetto in cache props-demo 480x270 6 frame; workflow con zip e upload artifact per OS | er0s-motion-guide-opencode |
+| 40ce1aa7 | provata | Matrice completa di prove, stato reale verificato e correzioni di robustezza | Matrice e2e 88 su 88 PASS exit 0; test debug 20 CPU e 23 GPU, release 20 CPU e 23 GPU; build release OK; PSNR shaded 52.9 dB; determinismo frame0 CPU e GPU identico su doppia esecuzione; scaffold 6 ca | er0s-motion-guide-opencode |
+| 7571cf62 | in-corso | Repo GitHub completa: pack, blurmove, OTIO, stills, describe e MCP integrati e verificati |  | er0s-motion-guide-opencode |

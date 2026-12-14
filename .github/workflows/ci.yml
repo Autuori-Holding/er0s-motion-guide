@@ -1,0 +1,121 @@
+name: ci
+on: [push, pull_request]
+
+env:
+  SCULTA_VERSION: v0.4.7
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y
+      - name: Build (GPU feature)
+        run: cargo build --release
+      - name: Build (CPU only)
+        run: cargo build --release --no-default-features
+      - name: Tests
+        run: cargo test --release
+      - name: Render the starter on the CPU
+        run: cargo run --release -- starter --renderer cpu --out renders/ci.mp4
+      - name: Check frames, size and fps
+        shell: bash
+        run: |
+          got=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,r_frame_rate,nb_read_frames -of csv=p=0 renders/ci.mp4)
+          echo "$got"
+          test "$got" = "1920,1080,24/1,96"
+      - name: Render a vertical draft (reel, half size)
+        run: cargo run --release -- starter --renderer cpu --preset reel --scale 0.5 --out renders/ci-reel.mp4
+      - name: Check vertical size
+        shell: bash
+        run: |
+          got=$(ffprobe -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate -of csv=p=0 renders/ci-reel.mp4)
+          echo "$got"
+          test "$got" = "540,960,30/1"
+      - name: Download Sculta (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          case "$(uname -s)" in
+            Linux) os=linux ;;
+            Darwin) os=macos ;;
+            *) echo "unexpected OS: $(uname -s)" >&2; exit 1 ;;
+          esac
+          case "$(uname -m)" in
+            x86_64|amd64) arch=x86_64 ;;
+            arm64|aarch64) arch=aarch64 ;;
+            *) echo "unexpected arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          if [ "$os" = linux ]; then asset="sculta-linux-$arch-musl.tar.gz"; else asset="sculta-macos-$arch.tar.gz"; fi
+          base="https://github.com/wrong-nebula/sculta/releases/download/$SCULTA_VERSION"
+          curl -fsSL "$base/$asset" -o "$asset"
+          curl -fsSL "$base/${asset%.tar.gz}.sha256" -o checksums.txt
+          expected=$(awk -v name="$asset" '$2 == name { print $1 }' checksums.txt)
+          if [ "$os" = linux ]; then actual=$(sha256sum "$asset" | awk '{print $1}'); else actual=$(shasum -a 256 "$asset" | awk '{print $1}'); fi
+          test -n "$expected" && test "$expected" = "$actual"
+          mkdir -p dist/er0s-motion-guide
+          tar -xzf "$asset" -C dist/er0s-motion-guide sculta sculta-mcp
+      - name: Download Sculta (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $Asset = "sculta-windows-x86_64.zip"
+          $Base = "https://github.com/wrong-nebula/sculta/releases/download/$env:SCULTA_VERSION"
+          New-Item -ItemType Directory -Force -Path dist/er0s-motion-guide | Out-Null
+          Invoke-WebRequest -Uri "$Base/$Asset" -OutFile $Asset -UseBasicParsing
+          Invoke-WebRequest -Uri "$Base/sculta-windows-x86_64.sha256" -OutFile checksums.txt -UseBasicParsing
+          $Digest = (Get-FileHash -Path $Asset -Algorithm SHA256).Hash
+          if ((Get-Content checksums.txt) -notcontains "$Digest  $Asset") { throw "SHA-256 verification failed for $Asset" }
+          Expand-Archive -Path $Asset -DestinationPath dist/er0s-motion-guide -Force
+      - name: Stage package (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          cargo build --release
+          cp target/release/er0s-motion-guide dist/er0s-motion-guide/
+          cp LICENSE dist/er0s-motion-guide/LICENSE-er0s-motion-guide.txt
+          curl -fsSL "https://raw.githubusercontent.com/wrong-nebula/sculta/$SCULTA_VERSION/LICENSE" -o dist/er0s-motion-guide/LICENSE-sculta.txt
+      - name: Stage package (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          cargo build --release
+          Copy-Item target/release/er0s-motion-guide.exe dist/er0s-motion-guide/
+          Copy-Item LICENSE dist/er0s-motion-guide/LICENSE-er0s-motion-guide.txt
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/wrong-nebula/sculta/$env:SCULTA_VERSION/LICENSE" -OutFile dist/er0s-motion-guide/LICENSE-sculta.txt -UseBasicParsing
+      - name: Smoke test the packaged binaries
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then EXE=er0s-motion-guide.exe; SC=dist/er0s-motion-guide/sculta.exe; else EXE=er0s-motion-guide; SC=dist/er0s-motion-guide/sculta; fi
+          "$SC" --version
+          "./dist/er0s-motion-guide/$EXE" --assets --vram-gb 6
+          "./dist/er0s-motion-guide/$EXE" props-demo --renderer cpu --frames 6 --scale 0.25 --out renders/ci-props.mp4
+          got=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,r_frame_rate,nb_read_frames -of csv=p=0 renders/ci-props.mp4)
+          echo "$got"
+          test "$got" = "480,270,24/1,6"
+      - name: Zip package (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: zip -r "er0s-motion-guide-${{ matrix.os }}.zip" dist/er0s-motion-guide
+      - name: Zip package (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Compress-Archive -Path dist/er0s-motion-guide -DestinationPath "er0s-motion-guide-${{ matrix.os }}.zip"
+      - name: Upload package
+        uses: actions/upload-artifact@v4
+        with:
+          name: er0s-motion-guide-${{ matrix.os }}
+          path: er0s-motion-guide-${{ matrix.os }}.zip

@@ -1,0 +1,22 @@
+[package]
+name = "er0s-motion-guide"
+version = "0.5.0"
+edition = "2021"
+rust-version = "1.87"
+build = "build.rs"
+description = "Rust port of cth9191/cpp-motion-guide: local 3D blocking previews to MP4 via FFmpeg (wgpu GPU + CPU fallback), Sculta props, VRAM budgets, AI reference packs and an MCP agent surface"
+license = "MIT"
+
+[features]
+default = ["gpu"]
+gpu = ["dep:wgpu", "dep:pollster"]
+
+[dependencies]
+wgpu = { version = "31", optional = true, features = ["vulkan"] }
+pollster = { version = "0.4", optional = true }
+serde_json = "1"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
