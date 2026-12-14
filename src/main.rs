@@ -1347,8 +1347,15 @@ fn run() -> Result<(), String> {
     let mut backend_arg = "auto".to_string();
     let (mut shadows, mut shadow_res) = ("plane".to_string(), "2048".to_string());
     let mut vram_gb: Option<f64> = None;
-    let (mut pack, mut stills, mut describe, mut prompt_only, mut mcp_mode, mut pass_explicit) =
-        (false, false, false, false, false, false);
+    let (
+        mut pack,
+        mut stills,
+        mut describe,
+        mut prompt_only,
+        mut mcp_mode,
+        mut pass_explicit,
+        mut grade,
+    ) = (false, false, false, false, false, false, false);
     let mut otio_path: Option<String> = None;
     let (mut preset, mut size, mut scale) = (None::<String>, None::<String>, 1.0f64);
     let (mut fps_arg, mut safe_zones, mut audio, mut social) =
@@ -1381,6 +1388,7 @@ fn run() -> Result<(), String> {
             "--safe-zones" => safe_zones = true,
             "--audio" => audio = Some(val("--audio")?),
             "--social" => social = true,
+            "--grade" => grade = true,
             "--shadow-res" => shadow_res = val("--shadow-res")?,
             "--vram-gb" => {
                 let v: f64 = val("--vram-gb")?.parse().map_err(|_| "Bad --vram-gb")?;
@@ -1615,6 +1623,18 @@ fn run() -> Result<(), String> {
         return Err("ffmpeg not found on PATH (needs libx264)".into());
     }
     let (codec, pre, mut post) = encoder_plan(&eo)?;
+    if grade && codec != "h264_vulkan" {
+        // Simple photographic grade in ffmpeg; the Vulkan path owns its -vf (format/hwupload).
+        post.splice(
+            0..0,
+            [
+                "-vf".to_string(),
+                "eq=saturation=1.18:contrast=1.06,vignette=PI/5".to_string(),
+            ],
+        );
+    } else if grade {
+        eprintln!("Note: --grade is skipped with the Vulkan encoder.");
+    }
     if social && codec != "h264_vulkan" {
         // Cap the bitrate for upload limits while keeping constant quality below the cap.
         post.extend(
@@ -1923,7 +1943,7 @@ fn run() -> Result<(), String> {
         "cpu".to_string()
     };
     let json = format!(
-        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"export_seconds\": {secs:.3}\n}}\n",
+        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"export_seconds\": {secs:.3}\n}}\n",
         film.fps,
         adapter.replace('"', "'"),
         tier_label
