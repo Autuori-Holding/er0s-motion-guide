@@ -2071,7 +2071,7 @@ fn detect_cuts(
     let mut times: Vec<f64> = Vec::new();
     let mut samples: Vec<Vec<u8>> = Vec::new();
     let mut t = step / 2.0;
-    while t < duration {
+    while t < duration - step * 0.75 {
         let (bytes, _) = grab_frame(path, t, 160, src_w, src_h, "gray")?;
         times.push(t);
         samples.push(bytes);
@@ -2108,6 +2108,27 @@ fn detect_cuts(
 }
 
 fn grab_frame(
+    path: &str,
+    at: f64,
+    width: u32,
+    src_w: u32,
+    src_h: u32,
+    fmt: &str,
+) -> Result<(Vec<u8>, u32), String> {
+    match grab_frame_at(path, at, width, src_w, src_h, fmt) {
+        Ok(v) => Ok(v),
+        Err(e) => {
+            if at > 0.25 {
+                // Seeking at/after the final frame can yield no output; step back once.
+                grab_frame_at(path, at - 0.1, width, src_w, src_h, fmt).map_err(|_| e)
+            } else {
+                Err(e)
+            }
+        }
+    }
+}
+
+fn grab_frame_at(
     path: &str,
     at: f64,
     width: u32,
@@ -2246,19 +2267,33 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
         }
     }
     bounds.push(dur);
+    let last_t = (dur - 1.0 / fps - 0.01).max(0.0);
+    let ct = |x: f64| x.min(last_t);
     let black_ranges = detect_black_ranges(path);
     let mut shots = Vec::new();
     for i in 0..bounds.len().saturating_sub(1) {
         let (s, e) = (bounds[i], bounds[i + 1]);
         let mid = (s + e) / 2.0;
-        let (rgb, _rh) = grab_frame(path, mid, 64, w, h, "rgb24")?;
-        let palette = dominant_palette(&rgb, 4);
-        let luma = luma_mean(&rgb);
-        let t0 = s + (e - s) * 0.25;
-        let mut t1 = s + (e - s) * 0.75;
+        let span = e - s;
+        // Palette from three spread samples: a single mid frame misreads long
+        // shots whose graphic content changes over time.
+        let mut rgb_all: Vec<u8> = Vec::new();
+        for fr in [0.2, 0.5, 0.8] {
+            let (f, _rh) = grab_frame(path, ct(s + span * fr), 64, w, h, "rgb24")?;
+            rgb_all.extend_from_slice(&f);
+        }
+        let palette = dominant_palette(&rgb_all, 4);
+        let luma = luma_mean(&rgb_all);
+        // Motion is measured in a short window around the shot centre (at most
+        // +/-0.75 s): comparing frames minutes apart segments content changes,
+        // not subjects.
+        let half_win = (span * 0.25).clamp(0.05, 0.75);
+        let t0 = ct((mid - half_win).max(s));
+        let mut t1 = (mid + half_win).min(e);
         if t1 <= t0 {
             t1 = (e - 0.05).max(t0 + 0.01);
         }
+        let t1 = ct(t1);
         let (ga, gh) = grab_frame(path, t0, 160, w, h, "gray")?;
         let (gb, _) = grab_frame(path, t1, 160, w, h, "gray")?;
         let (dx, dy, resid) = estimate_shift(&ga, &gb, 160, gh as usize);
@@ -2266,7 +2301,7 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
         let scale = w as f64 / 160.0;
         let pan = dx as f64 * scale / dt;
         let tilt = dy as f64 * scale / dt;
-        let tm = (s + e) / 2.0;
+        let tm = ct((s + e) / 2.0);
         let (gm, _) = grab_frame(path, tm, 160, w, h, "gray")?;
         let blobs = eyes::segment_subjects(&[ga, gm, gb], 160, gh as usize, 24, 40);
         let subjects: Vec<SubjectEst> = eyes::blobs_to_world(&blobs, 160.0, gh as f64)
@@ -2568,6 +2603,11 @@ fn reproduce_video(
     let film_arg = stem.replace('_', "-");
     let out_dir = Path::new("renders").join(format!("{stem}-repro"));
     fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+    // Render at half the source size so portrait sources diff like-for-like
+    // instead of being squeezed into the default landscape frame.
+    let rw = ((report.width / 2) & !1).max(64);
+    let rh = ((report.height / 2) & !1).max(64);
+    let size_arg = format!("{rw}x{rh}");
     let max_rounds = rounds.max(1);
     let mut round_records: Vec<serde_json::Value> = Vec::new();
     let mut prev_score: Option<f64> = None;
@@ -2576,7 +2616,13 @@ fn reproduce_video(
         rebuild_self(&exe)?;
         let mp4 = out_dir.join(format!("round-{round}.mp4"));
         let out = Command::new(&exe)
-            .args([&film_arg, "--scale", "0.5", "--out", &mp4.to_string_lossy()])
+            .args([
+                &film_arg,
+                "--size",
+                &size_arg,
+                "--out",
+                &mp4.to_string_lossy(),
+            ])
             .output()
             .map_err(|e| format!("round {round} render spawn failed: {e}"))?;
         if !out.status.success() {
