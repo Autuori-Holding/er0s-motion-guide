@@ -4,13 +4,23 @@ pub const GROUND: u32 = 0;
 pub const SET: u32 = 1;
 pub const PROP: u32 = 2;
 pub const LEAD: u32 = 4;
+#[allow(dead_code)] // film-author group ids
 pub const SECOND: u32 = 8;
+#[allow(dead_code)]
 pub const CROWD: u32 = 9;
+#[allow(dead_code)]
 pub const FX: u32 = 10;
+#[allow(dead_code)]
 pub const BACKDROP: u32 = 11;
 
 #[derive(Clone, Copy, Debug)]
-pub struct Face { pub a: V, pub b: V, pub c: V, pub col: u32, pub group: u32 }
+pub struct Face {
+    pub a: V,
+    pub b: V,
+    pub c: V,
+    pub col: u32,
+    pub group: u32,
+}
 
 /// Metres, Y up, right-handed.
 pub struct Scene {
@@ -31,17 +41,35 @@ impl Scene {
     pub fn new(empty: bool) -> Self {
         Scene {
             triangles: Vec::with_capacity(30000),
-            cam: O, look: O, lens: 35.0, roll: 0.0, far_fog: 90.0,
-            high: v(117.0, 133.0, 150.0), low: v(232.0, 225.0, 206.0),
-            sun: v(0.65, 0.83, 0.42), group: GROUND, empty,
+            cam: O,
+            look: O,
+            lens: 35.0,
+            roll: 0.0,
+            far_fog: 90.0,
+            high: v(117.0, 133.0, 150.0),
+            low: v(232.0, 225.0, 206.0),
+            sun: v(0.65, 0.83, 0.42),
+            group: GROUND,
+            empty,
         }
     }
-    pub fn camera(&mut self, c: V, l: V, mm: f64) { self.camera_roll(c, l, mm, 0.0) }
+    pub fn camera(&mut self, c: V, l: V, mm: f64) {
+        self.camera_roll(c, l, mm, 0.0)
+    }
     pub fn camera_roll(&mut self, c: V, l: V, mm: f64, r: f64) {
-        self.cam = c; self.look = l; self.lens = mm; self.roll = r;
+        self.cam = c;
+        self.look = l;
+        self.lens = mm;
+        self.roll = r;
     }
     pub fn tri(&mut self, a: V, b: V, c: V, col: u32) {
-        self.triangles.push(Face { a, b, c, col, group: self.group });
+        self.triangles.push(Face {
+            a,
+            b,
+            c,
+            col,
+            group: self.group,
+        });
     }
     pub fn quad(&mut self, a: V, b: V, c: V, d: V, k: u32) {
         self.tri(a, b, c, k);
@@ -53,24 +81,38 @@ impl Scene {
         self.cuboid_ex(t, p, whd, col, Basis::default(), v(1.0, 1.0, 1.0), 0.0)
     }
     /// Box with rotation, top taper (`top`) and shear.
+    #[allow(clippy::too_many_arguments)]
     pub fn cuboid_ex(&mut self, t: Frame, p: V, whd: V, col: u32, r: Basis, top: V, shear: f64) {
         let t = t.at(p, r);
-        let mut pts = [O; 8];
-        for i in 0..8usize {
+        let pts: [V; 8] = core::array::from_fn(|i| {
             let mut q = v(
                 if i & 1 != 0 { 0.5 } else { -0.5 },
                 if i & 2 != 0 { 0.5 } else { -0.5 },
                 if i & 4 != 0 { 0.5 } else { -0.5 },
-            ).times(whd);
-            if i & 2 != 0 { q = q.times(top); q.z += shear; }
-            pts[i] = t.apply(q);
-        }
-        const Q: [[usize; 4]; 6] = [[0,1,3,2],[4,6,7,5],[0,4,5,1],[2,3,7,6],[0,2,6,4],[1,5,7,3]];
+            )
+            .times(whd);
+            if i & 2 != 0 {
+                q = q.times(top);
+                q.z += shear;
+            }
+            t.apply(q)
+        });
+        const Q: [[usize; 4]; 6] = [
+            [0, 1, 3, 2],
+            [4, 6, 7, 5],
+            [0, 4, 5, 1],
+            [2, 3, 7, 6],
+            [0, 2, 6, 4],
+            [1, 5, 7, 3],
+        ];
         for q in Q.iter() {
             self.quad(pts[q[0]], pts[q[1]], pts[q[2]], pts[q[3]], col);
         }
     }
 
+    // Film-author API: unused by the bundled films.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
     pub fn tube(&mut self, a: V, b: V, r: f64, s: f64, col: u32, n: i32, flat: f64) {
         let u = (b - a).unit();
         let vv = (if u.x.abs() < 0.96 { X } else { Y }).cross(u).unit();
@@ -80,8 +122,12 @@ impl Scene {
             let th = 2.0 * PI * i as f64 / n as f64;
             let q = vv * (th.cos() * flat) + w * th.sin();
             self.quad(a + prev * r, b + prev * s, b + q * s, a + q * r, col);
-            if r > 0.0 { self.tri(a, a + prev * r, a + q * r, col); }
-            if s > 0.0 { self.tri(b, b + q * s, b + prev * s, col); }
+            if r > 0.0 {
+                self.tri(a, a + prev * r, a + q * r, col);
+            }
+            if s > 0.0 {
+                self.tri(b, b + q * s, b + prev * s, col);
+            }
             prev = q;
         }
     }
@@ -92,21 +138,30 @@ impl Scene {
         let mut ring = [O; 33];
         for j in 0..=n / 2 {
             let a = PI * (j as f64 / (n / 2) as f64 - 0.5);
-            let (mut prev, mut last) = (O, O);
-            for i in 0..=n {
-                let b = 2.0 * PI * i as f64 / n as f64;
-                let q = t.apply(v(a.cos() * b.sin(), a.sin(), a.cos() * b.cos()).times(size));
-                if i > 0 && j > 0 {
-                    if j > 1 { self.tri(prev, ring[i], q, col); }
-                    if j < n / 2 { self.tri(prev, q, last, col); }
+            let points: Vec<V> = (0..=n)
+                .map(|i| {
+                    let b = 2.0 * PI * i as f64 / n as f64;
+                    t.apply(v(a.cos() * b.sin(), a.sin(), a.cos() * b.cos()).times(size))
+                })
+                .collect();
+            if j > 0 {
+                for (pair, prev_pair) in points.windows(2).zip(ring[..=n].windows(2)) {
+                    let (prev, q) = (pair[0], pair[1]);
+                    if j > 1 {
+                        self.tri(prev, prev_pair[1], q, col);
+                    }
+                    if j < n / 2 {
+                        self.tri(prev, q, pair[0], col);
+                    }
                 }
-                prev = ring[i];
-                last = q;
-                ring[i] = q;
             }
+            ring[..=n].copy_from_slice(&points);
         }
     }
 
+    // Film-author API: unused by the bundled films.
+    #[allow(dead_code)]
+    #[allow(clippy::too_many_arguments)]
     pub fn beam(&mut self, f: Frame, a: V, b: V, r: f64, s: f64, k: u32, n: i32, d: f64) {
         self.tube(f.apply(a), f.apply(b), r, s, k, n, d);
     }

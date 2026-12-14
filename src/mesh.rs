@@ -2,8 +2,8 @@
 use crate::math::*;
 use crate::scene::Scene;
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
 use std::fs;
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub type Tris = Arc<Vec<[V; 3]>>;
 
@@ -20,9 +20,14 @@ fn warned() -> &'static Mutex<std::collections::HashSet<String>> {
 /// Parse `v` and `f` lines (quads and n-gons are fan-triangulated). Cached per path,
 /// including failures, so a missing prop costs one read per run, not one per frame.
 pub fn load_obj(path: &str) -> Result<Tris, String> {
-    if let Some(r) = cache().lock().unwrap().get(path) { return r.clone(); }
+    if let Some(r) = cache().lock().unwrap().get(path) {
+        return r.clone();
+    }
     let result = load_obj_uncached(path);
-    cache().lock().unwrap().insert(path.to_string(), result.clone());
+    cache()
+        .lock()
+        .unwrap()
+        .insert(path.to_string(), result.clone());
     result
 }
 
@@ -35,15 +40,25 @@ fn load_obj_uncached(path: &str) -> Result<Tris, String> {
         match it.next() {
             Some("v") => {
                 let n: Vec<f64> = it.take(3).filter_map(|s| s.parse().ok()).collect();
-                if n.len() == 3 { vs.push(v(n[0], n[1], n[2])); }
+                if n.len() == 3 {
+                    vs.push(v(n[0], n[1], n[2]));
+                }
             }
             Some("f") => {
-                let idx: Vec<usize> = it.filter_map(|s| {
-                    let i: i64 = s.split('/').next()?.parse().ok()?;
-                    Some(if i < 0 { (vs.len() as i64 + i) as usize } else { (i - 1) as usize })
-                }).collect();
+                let idx: Vec<usize> = it
+                    .filter_map(|s| {
+                        let i: i64 = s.split('/').next()?.parse().ok()?;
+                        Some(if i < 0 {
+                            (vs.len() as i64 + i) as usize
+                        } else {
+                            (i - 1) as usize
+                        })
+                    })
+                    .collect();
                 for k in 2..idx.len() {
-                    if let (Some(&a), Some(&b), Some(&c)) = (vs.get(idx[0]), vs.get(idx[k - 1]), vs.get(idx[k])) {
+                    if let (Some(&a), Some(&b), Some(&c)) =
+                        (vs.get(idx[0]), vs.get(idx[k - 1]), vs.get(idx[k]))
+                    {
                         out.push([a, b, c]);
                     }
                 }
@@ -51,7 +66,9 @@ fn load_obj_uncached(path: &str) -> Result<Tris, String> {
             _ => {}
         }
     }
-    if out.is_empty() { return Err(format!("{path}: no triangles found")); }
+    if out.is_empty() {
+        return Err(format!("{path}: no triangles found"));
+    }
     Ok(Arc::new(out))
 }
 
@@ -63,7 +80,9 @@ pub fn count_obj_triangles(text: &str) -> usize {
         let mut it = line.split_whitespace();
         if it.next() == Some("f") {
             let k = it.count();
-            if k > 2 { n += k - 2; }
+            if k > 2 {
+                n += k - 2;
+            }
         }
     }
     n
@@ -83,11 +102,18 @@ impl Scene {
             Ok(tris) => {
                 let f = t.at(p, r);
                 for [a, b, c] in tris.iter() {
-                    self.tri(f.apply(a.times(scale)), f.apply(b.times(scale)), f.apply(c.times(scale)), col);
+                    self.tri(
+                        f.apply(a.times(scale)),
+                        f.apply(b.times(scale)),
+                        f.apply(c.times(scale)),
+                        col,
+                    );
                 }
             }
             Err(e) => {
-                if warned().lock().unwrap().insert(path.to_string()) { eprintln!("mesh: {e}"); }
+                if warned().lock().unwrap().insert(path.to_string()) {
+                    eprintln!("mesh: {e}");
+                }
                 self.cuboid(t, p, v(1.0, 1.0, 1.0), 0xff00ff);
             }
         }

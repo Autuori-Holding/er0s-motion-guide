@@ -10,12 +10,16 @@ mod scene;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
-use std::{env, fs, path::{Path, PathBuf}, thread};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    thread,
+};
 
 enum Backend {
     Cpu(Vec<render::Raster>),
     #[cfg(feature = "gpu")]
-    Gpu(gpu::Gpu),
+    Gpu(Box<gpu::Gpu>),
 }
 
 fn main() {
@@ -26,7 +30,13 @@ fn main() {
 }
 
 fn have(tool: &str) -> bool {
-    Command::new(tool).arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success()).unwrap_or(false)
+    Command::new(tool)
+        .arg("-version")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
 }
 
 /// Tint the areas that phone UIs cover: top bar, caption and buttons at the bottom, action rail on the right.
@@ -49,8 +59,11 @@ fn safe_overlay(buf: &mut [u8], w: usize, h: usize, ch: usize) {
 }
 
 fn encoder_listed(enc: &str) -> bool {
-    Command::new("ffmpeg").args(["-hide_banner", "-encoders"]).output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(enc)).unwrap_or(false)
+    Command::new("ffmpeg")
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).contains(enc))
+        .unwrap_or(false)
 }
 
 struct EncoderOpts {
@@ -68,15 +81,50 @@ fn encoder_plan(o: &EncoderOpts) -> Result<(&'static str, Vec<String>, Vec<Strin
     let s = |x: &[&str]| x.iter().map(|t| t.to_string()).collect::<Vec<String>>();
     match o.encoder.as_str() {
         "x264" => {
-            const P: [&str; 9] = ["ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow", "slower", "veryslow"];
-            if !P.contains(&o.x264_preset.as_str()) { return Err("--x264-preset must be ultrafast ... veryslow".into()); }
-            let crf: u32 = o.crf.parse().map_err(|_| "--crf must be an integer from 0 to 51")?;
-            if crf > 51 { return Err("--crf must be an integer from 0 to 51".into()); }
-            Ok(("libx264", vec![], s(&["-c:v", "libx264", "-preset", &o.x264_preset, "-crf", &o.crf, "-pix_fmt", "yuv420p"])))
+            const P: [&str; 9] = [
+                "ultrafast",
+                "superfast",
+                "veryfast",
+                "faster",
+                "fast",
+                "medium",
+                "slow",
+                "slower",
+                "veryslow",
+            ];
+            if !P.contains(&o.x264_preset.as_str()) {
+                return Err("--x264-preset must be ultrafast ... veryslow".into());
+            }
+            let crf: u32 = o
+                .crf
+                .parse()
+                .map_err(|_| "--crf must be an integer from 0 to 51")?;
+            if crf > 51 {
+                return Err("--crf must be an integer from 0 to 51".into());
+            }
+            Ok((
+                "libx264",
+                vec![],
+                s(&[
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    &o.x264_preset,
+                    "-crf",
+                    &o.crf,
+                    "-pix_fmt",
+                    "yuv420p",
+                ]),
+            ))
         }
         "nvenc" | "nv" => {
-            let cq: f32 = o.nv_cq.parse().map_err(|_| "--nv-cq must be a number from 1 to 51")?;
-            if !(1.0..=51.0).contains(&cq) { return Err("--nv-cq must be from 1 (best) to 51".into()); }
+            let cq: f32 = o
+                .nv_cq
+                .parse()
+                .map_err(|_| "--nv-cq must be a number from 1 to 51")?;
+            if !(1.0..=51.0).contains(&cq) {
+                return Err("--nv-cq must be from 1 (best) to 51".into());
+            }
             if !["p1", "p2", "p3", "p4", "p5", "p6", "p7"].contains(&o.nv_preset.as_str()) {
                 return Err("--nv-preset must be p1 (fastest) to p7 (best quality)".into());
             }
@@ -84,19 +132,51 @@ fn encoder_plan(o: &EncoderOpts) -> Result<(&'static str, Vec<String>, Vec<Strin
                 return Err("--nv-tune must be hq, ll, ull or lossless".into());
             }
             // Constant-quality VBR: rc vbr + cq + b:v 0, with AQ and lookahead.
-            Ok(("h264_nvenc", vec![], s(&[
-                "-c:v", "h264_nvenc", "-preset", &o.nv_preset, "-tune", &o.nv_tune, "-rc", "vbr", "-cq", &o.nv_cq,
-                "-b:v", "0", "-spatial-aq", "1", "-rc-lookahead", "32", "-pix_fmt", "yuv420p",
-            ])))
+            Ok((
+                "h264_nvenc",
+                vec![],
+                s(&[
+                    "-c:v",
+                    "h264_nvenc",
+                    "-preset",
+                    &o.nv_preset,
+                    "-tune",
+                    &o.nv_tune,
+                    "-rc",
+                    "vbr",
+                    "-cq",
+                    &o.nv_cq,
+                    "-b:v",
+                    "0",
+                    "-spatial-aq",
+                    "1",
+                    "-rc-lookahead",
+                    "32",
+                    "-pix_fmt",
+                    "yuv420p",
+                ]),
+            ))
         }
         "vulkan" | "vk" => {
-            let qp: u32 = o.vk_qp.parse().map_err(|_| "--vk-qp must be an integer from 0 to 255")?;
-            if qp > 255 { return Err("--vk-qp must be an integer from 0 to 255".into()); }
+            let qp: u32 = o
+                .vk_qp
+                .parse()
+                .map_err(|_| "--vk-qp must be an integer from 0 to 255")?;
+            if qp > 255 {
+                return Err("--vk-qp must be an integer from 0 to 255".into());
+            }
             // Vulkan video encode needs frames uploaded to a Vulkan device as NV12.
             Ok((
                 "h264_vulkan",
                 s(&["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]),
-                s(&["-vf", "format=nv12,hwupload", "-c:v", "h264_vulkan", "-qp", &o.vk_qp]),
+                s(&[
+                    "-vf",
+                    "format=nv12,hwupload",
+                    "-c:v",
+                    "h264_vulkan",
+                    "-qp",
+                    &o.vk_qp,
+                ]),
             ))
         }
         e => Err(format!("Unknown encoder '{e}' (x264, nvenc, vulkan)")),
@@ -104,24 +184,35 @@ fn encoder_plan(o: &EncoderOpts) -> Result<(&'static str, Vec<String>, Vec<Strin
 }
 
 const RESERVED: &[&str] = &[
-    "mod", "self", "super", "crate", "type", "match", "move", "use", "fn", "loop", "for", "if", "else", "while",
-    "as", "in", "let", "struct", "enum", "impl", "trait", "ref", "pub", "static", "const", "mut", "return",
-    "true", "false", "where", "async", "await", "dyn", "box", "break", "continue", "extern", "unsafe",
+    "mod", "self", "super", "crate", "type", "match", "move", "use", "fn", "loop", "for", "if",
+    "else", "while", "as", "in", "let", "struct", "enum", "impl", "trait", "ref", "pub", "static",
+    "const", "mut", "return", "true", "false", "where", "async", "await", "dyn", "box", "break",
+    "continue", "extern", "unsafe",
 ];
 
 /// Copy the starter into src/films/<name>.rs. build.rs registers it on the next build.
 fn scaffold(name: &str) -> Result<(), String> {
-    let ok = name.chars().next().map_or(false, |c| c.is_ascii_lowercase())
-        && name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
+    let ok = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_');
     if !ok {
         return Err("Use a lowercase name: letters, digits, - or _, starting with a letter".into());
     }
     let stem = name.replace('-', "_");
-    if RESERVED.contains(&stem.as_str()) { return Err(format!("'{name}' is a reserved Rust word. Pick another name.")); }
+    if RESERVED.contains(&stem.as_str()) {
+        return Err(format!(
+            "'{name}' is a reserved Rust word. Pick another name."
+        ));
+    }
     let dir = Path::new("src/films");
-    if !dir.is_dir() { return Err("Run --new from the project root (the folder with Cargo.toml)".into()); }
+    if !dir.is_dir() {
+        return Err("Run --new from the project root (the folder with Cargo.toml)".into());
+    }
     let file = dir.join(format!("{stem}.rs"));
-    if file.exists() { return Err(format!("Film '{name}' already exists. Pick a new name.")); }
+    if file.exists() {
+        return Err(format!("Film '{name}' already exists. Pick a new name."));
+    }
     let tpl = include_str!("films/starter.rs");
     let body = tpl.split("#[cfg(test)]").next().unwrap_or(tpl);
     fs::write(&file, format!("// Film: {name}\n{body}")).map_err(|e| e.to_string())?;
@@ -132,7 +223,11 @@ fn scaffold(name: &str) -> Result<(), String> {
 
 /// Path of the `sculta` binary expected next to this executable in packaged releases.
 fn sculta_beside(exe: &Path) -> PathBuf {
-    let name = if cfg!(windows) { "sculta.exe" } else { "sculta" };
+    let name = if cfg!(windows) {
+        "sculta.exe"
+    } else {
+        "sculta"
+    };
     match exe.parent() {
         Some(dir) => dir.join(name),
         None => PathBuf::from(name),
@@ -143,7 +238,9 @@ fn sculta_beside(exe: &Path) -> PathBuf {
 fn sculta_command() -> Command {
     if let Ok(exe) = env::current_exe() {
         let bundled = sculta_beside(&exe);
-        if bundled.is_file() { return Command::new(bundled); }
+        if bundled.is_file() {
+            return Command::new(bundled);
+        }
     }
     Command::new("sculta")
 }
@@ -153,20 +250,34 @@ const SCULTA_UNAVAILABLE: &str = "Neither `sculta` nor `npx` could run";
 /// Run `sculta eval --strict --out <out> <script>`. Falls back to `npx -y sculta-3d`
 /// only when no `sculta` binary can be started at all.
 fn sculta_eval(script: &Path, out: &Path) -> Result<(), String> {
-    let direct = sculta_command().args(["eval", "--strict", "--out"]).arg(out).arg(script).status();
+    let direct = sculta_command()
+        .args(["eval", "--strict", "--out"])
+        .arg(out)
+        .arg(script)
+        .status();
     let status = match direct {
         Ok(s) => s,
-        Err(_) => Command::new("npx").args(["-y", "sculta-3d", "eval", "--strict", "--out"]).arg(out).arg(script).status()
+        Err(_) => Command::new("npx")
+            .args(["-y", "sculta-3d", "eval", "--strict", "--out"])
+            .arg(out)
+            .arg(script)
+            .status()
             .map_err(|e| format!("{SCULTA_UNAVAILABLE} ({e})."))?,
     };
-    if !status.success() { return Err(format!("sculta failed on {}", script.display())); }
+    if !status.success() {
+        return Err(format!("sculta failed on {}", script.display()));
+    }
     Ok(())
 }
 
 fn format_ratio(ratio: f64) -> String {
     let s = format!("{ratio:.6}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
-    if s.is_empty() { "0".to_string() } else { s.to_string() }
+    if s.is_empty() {
+        "0".to_string()
+    } else {
+        s.to_string()
+    }
 }
 
 /// Append `<name> = <name> | decimate(ratio=...)` after a plain final part-name
@@ -175,12 +286,18 @@ fn append_decimate(script: &str, ratio: f64) -> Option<String> {
     let name = script.lines().rev().find(|l| !l.trim().is_empty())?.trim();
     let first = name.chars().next()?;
     if !(first.is_ascii_alphabetic() || first == '_')
-        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+        || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
         return None;
     }
     let mut out = script.to_string();
-    if !out.ends_with('\n') { out.push('\n'); }
-    out += &format!("{name} = {name} | decimate(ratio={})\n", format_ratio(ratio));
+    if !out.ends_with('\n') {
+        out.push('\n');
+    }
+    out += &format!(
+        "{name} = {name} | decimate(ratio={})\n",
+        format_ratio(ratio)
+    );
     Some(out)
 }
 
@@ -195,7 +312,9 @@ fn eval_asset(script: &Path, out: &Path, ratio: Option<f64>) -> Result<(usize, b
             let text = fs::read_to_string(script).map_err(|e| e.to_string())?;
             match append_decimate(&text, r) {
                 Some(modified) => {
-                    let stem = script.file_stem().map_or_else(|| "asset".to_string(), |s| s.to_string_lossy().to_string());
+                    let stem = script
+                        .file_stem()
+                        .map_or_else(|| "asset".to_string(), |s| s.to_string_lossy().to_string());
                     let dir = script.parent().unwrap_or_else(|| Path::new("."));
                     tmp = dir.join(format!(".{stem}.decimate.sculta"));
                     fs::write(&tmp, modified).map_err(|e| e.to_string())?;
@@ -203,21 +322,30 @@ fn eval_asset(script: &Path, out: &Path, ratio: Option<f64>) -> Result<(usize, b
                     &tmp
                 }
                 None => {
-                    eprintln!("Note: decimation skipped for {} (final expression is not a plain part name).", script.display());
+                    eprintln!(
+                        "Note: decimation skipped for {} (final expression is not a plain part name).",
+                        script.display()
+                    );
                     script
                 }
             }
         }
     };
     let result = sculta_eval(source, out);
-    if source != script { let _ = fs::remove_file(source); }
+    if source != script {
+        let _ = fs::remove_file(source);
+    }
     result?;
     Ok((mesh::triangle_count(&out.to_string_lossy())?, applied))
 }
 
 /// Build one asset. Applies the budget's initial decimation ratio, counts the
 /// triangles, then re-decimates (at most 3 more passes) until under the per-asset cap.
-fn build_one_asset(script: &Path, out: &Path, budget: Option<render::Budget>) -> Result<(), String> {
+fn build_one_asset(
+    script: &Path,
+    out: &Path,
+    budget: Option<render::Budget>,
+) -> Result<(), String> {
     let cap = budget.map(|b| b.asset_cap());
     let mut ratio = budget.and_then(|b| b.initial_decimate());
     let (mut tris, mut applied) = eval_asset(script, out, ratio)?;
@@ -230,7 +358,10 @@ fn build_one_asset(script: &Path, out: &Path, budget: Option<render::Budget>) ->
             tries += 1;
         }
         if tris > cap {
-            return Err(format!("{}: {tris} triangles over the per-asset budget of {cap} after decimation.", out.display()));
+            return Err(format!(
+                "{}: {tris} triangles over the per-asset budget of {cap} after decimation.",
+                out.display()
+            ));
         }
     }
     let note = match ratio {
@@ -242,7 +373,10 @@ fn build_one_asset(script: &Path, out: &Path, budget: Option<render::Budget>) ->
 }
 
 fn asset_is_stale(script: &Path, out: &Path) -> bool {
-    match (fs::metadata(script).and_then(|m| m.modified()), fs::metadata(out).and_then(|m| m.modified())) {
+    match (
+        fs::metadata(script).and_then(|m| m.modified()),
+        fs::metadata(out).and_then(|m| m.modified()),
+    ) {
         (Ok(s), Ok(o)) => s > o,
         _ => true,
     }
@@ -254,19 +388,25 @@ fn asset_is_stale(script: &Path, out: &Path) -> bool {
 fn build_assets(force: bool, budget: Option<render::Budget>) -> Result<usize, String> {
     let dir = Path::new("assets");
     if !dir.is_dir() {
-        if force { return Err("No assets/ folder here. Run from the project root.".into()); }
+        if force {
+            return Err("No assets/ folder here. Run from the project root.".into());
+        }
         return Ok(0);
     }
     let mut scripts: Vec<PathBuf> = Vec::new();
     for e in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let p = e.map_err(|e| e.to_string())?.path();
-        if p.extension().is_some_and(|x| x == "sculta") { scripts.push(p); }
+        if p.extension().is_some_and(|x| x == "sculta") {
+            scripts.push(p);
+        }
     }
     scripts.sort();
     let mut n = 0usize;
     for script in &scripts {
         let out = script.with_extension("obj");
-        if !force && !asset_is_stale(script, &out) { continue; }
+        if !force && !asset_is_stale(script, &out) {
+            continue;
+        }
         match build_one_asset(script, &out, budget) {
             Ok(()) => n += 1,
             Err(e) if e.starts_with(SCULTA_UNAVAILABLE) => {
@@ -278,12 +418,18 @@ fn build_assets(force: bool, budget: Option<render::Budget>) -> Result<usize, St
             Err(e) => return Err(e),
         }
     }
-    if force { println!("{n} asset(s) built"); }
+    if force {
+        println!("{n} asset(s) built");
+    }
     Ok(n)
 }
 
 fn cpu_backend(count: u32) -> (Backend, String) {
-    let workers = thread::available_parallelism().map(|n| n.get()).unwrap_or(1).clamp(1, 8).min(count as usize);
+    let workers = thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 8)
+        .min(count as usize);
     (
         Backend::Cpu((0..workers).map(|_| render::Raster::new()).collect()),
         format!("CPU (Rust software rasteriser, {workers} workers)"),
@@ -291,43 +437,72 @@ fn cpu_backend(count: u32) -> (Backend, String) {
 }
 
 #[cfg(feature = "gpu")]
-fn gpu_backend(backend: &str, shadow_map: bool, shadow_res: u32, w: usize, h: usize) -> Result<(Backend, String), String> {
+fn gpu_backend(
+    backend: &str,
+    shadow_map: bool,
+    shadow_res: u32,
+    w: usize,
+    h: usize,
+) -> Result<(Backend, String), String> {
     let backends = gpu::parse_backend(backend)?;
     // wgpu reports some device errors by panicking; turn them into a normal Err.
     let r = std::panic::catch_unwind(|| gpu::Gpu::new(backends, shadow_map, shadow_res, w, h));
     match r {
-        Ok(Ok(g)) => { let name = g.adapter_name.clone(); Ok((Backend::Gpu(g), name)) }
+        Ok(Ok(g)) => {
+            let name = g.adapter_name.clone();
+            Ok((Backend::Gpu(Box::new(g)), name))
+        }
         Ok(Err(e)) => Err(e),
         Err(_) => Err("wgpu initialisation panicked".into()),
     }
 }
 #[cfg(not(feature = "gpu"))]
-fn gpu_backend(_backend: &str, _shadow_map: bool, _shadow_res: u32, _w: usize, _h: usize) -> Result<(Backend, String), String> { Err("built without the `gpu` feature".into()) }
+fn gpu_backend(
+    _backend: &str,
+    _shadow_map: bool,
+    _shadow_res: u32,
+    _w: usize,
+    _h: usize,
+) -> Result<(Backend, String), String> {
+    Err("built without the `gpu` feature".into())
+}
 
 #[cfg(feature = "gpu")]
 fn probe_backends() -> Vec<(&'static str, String)> {
-    ["vulkan", "metal", "dx12", "gl"].iter().map(|b| {
-        let r = std::panic::catch_unwind(|| gpu::parse_backend(b).and_then(gpu::probe));
-        let text = match r {
-            Ok(Ok(n)) => n,
-            Ok(Err(e)) => format!("unavailable ({e})"),
-            Err(_) => "unavailable (initialisation panicked)".to_string(),
-        };
-        (*b, text)
-    }).collect()
+    ["vulkan", "metal", "dx12", "gl"]
+        .iter()
+        .map(|b| {
+            let r = std::panic::catch_unwind(|| gpu::parse_backend(b).and_then(gpu::probe));
+            let text = match r {
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => format!("unavailable ({e})"),
+                Err(_) => "unavailable (initialisation panicked)".to_string(),
+            };
+            (*b, text)
+        })
+        .collect()
 }
 #[cfg(not(feature = "gpu"))]
-fn probe_backends() -> Vec<(&'static str, String)> { Vec::new() }
+fn probe_backends() -> Vec<(&'static str, String)> {
+    Vec::new()
+}
 
 #[cfg(feature = "gpu")]
 fn probe_adapter_kind(backend: &str, skip: bool) -> Option<render::GpuKind> {
-    if skip { return None; }
+    if skip {
+        return None;
+    }
     // Same catch_unwind as gpu_backend: probing must never panic the CLI.
     let r = std::panic::catch_unwind(|| gpu::parse_backend(backend).and_then(gpu::probe_adapter));
-    match r { Ok(Ok(p)) => Some(p.kind), _ => None }
+    match r {
+        Ok(Ok(p)) => Some(p.kind),
+        _ => None,
+    }
 }
 #[cfg(not(feature = "gpu"))]
-fn probe_adapter_kind(_backend: &str, _skip: bool) -> Option<render::GpuKind> { None }
+fn probe_adapter_kind(_backend: &str, _skip: bool) -> Option<render::GpuKind> {
+    None
+}
 
 fn json_escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
@@ -352,7 +527,11 @@ const CRC_TABLE: [u32; 256] = {
         let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB88320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         table[i] = c;
@@ -363,15 +542,21 @@ const CRC_TABLE: [u32; 256] = {
 
 fn crc32(data: &[u8]) -> u32 {
     let mut c = 0xFFFF_FFFFu32;
-    for &b in data { c = CRC_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8); }
+    for &b in data {
+        c = CRC_TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+    }
     c ^ 0xFFFF_FFFF
 }
 
 /// Deterministic ZIP archive with stored (uncompressed) entries and a fixed
 /// DOS date (2026-01-01), so identical inputs produce identical bytes.
 fn stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-    fn u16le(out: &mut Vec<u8>, v: u16) { out.extend_from_slice(&v.to_le_bytes()); }
-    fn u32le(out: &mut Vec<u8>, v: u32) { out.extend_from_slice(&v.to_le_bytes()); }
+    fn u16le(out: &mut Vec<u8>, v: u16) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    fn u32le(out: &mut Vec<u8>, v: u32) {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
     const DOS_DATE: u16 = 0x5C21; // 2026-01-01
     let mut out: Vec<u8> = Vec::new();
     let mut central: Vec<u8> = Vec::new();
@@ -427,14 +612,21 @@ fn stored_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
 fn shot_starts(film: &film::Film) -> Vec<u32> {
     let mut starts = Vec::with_capacity(film.shots.len());
     let mut at = 0u32;
-    for s in &film.shots { starts.push(at); at += s.length; }
+    for s in &film.shots {
+        starts.push(at);
+        at += s.length;
+    }
     starts
 }
 
 /// Index of `frame` inside its shot segment (segments start at each shot's first frame).
 fn segment_local_frame(frame: u32, starts: &[u32]) -> u32 {
     let mut start = 0u32;
-    for &s in starts { if s <= frame && s >= start { start = s; } }
+    for &s in starts {
+        if s <= frame && s >= start {
+            start = s;
+        }
+    }
     frame - start
 }
 
@@ -462,12 +654,16 @@ fn cell_averages(buf: &[u8], w: usize, h: usize, ch: usize, cols: usize, rows: u
             for y in y0..y1 {
                 for x in x0..x1 {
                     let i = (y * w + x) * ch;
-                    for k in 0..3 { sum[k] += buf[i + k] as f64; }
+                    for k in 0..3 {
+                        sum[k] += buf[i + k] as f64;
+                    }
                     n += 1.0;
                 }
             }
             let o = (r * cols + c) * 3;
-            for k in 0..3 { out[o + k] = (sum[k] / n.max(1.0)) as f32; }
+            for k in 0..3 {
+                out[o + k] = (sum[k] / n.max(1.0)) as f32;
+            }
         }
     }
     out
@@ -476,16 +672,23 @@ fn cell_averages(buf: &[u8], w: usize, h: usize, ch: usize, cols: usize, rows: u
 fn bilinear_up(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usize) -> Vec<f32> {
     let mut out = vec![0f32; dw * dh * 3];
     for y in 0..dh {
-        let fy = (((y as f64 + 0.5) * sh as f64 / dh.max(1) as f64) - 0.5).clamp(0.0, (sh.saturating_sub(1)) as f64);
+        let fy = (((y as f64 + 0.5) * sh as f64 / dh.max(1) as f64) - 0.5)
+            .clamp(0.0, (sh.saturating_sub(1)) as f64);
         let y0 = fy.floor() as usize;
         let y1 = (y0 + 1).min(sh.saturating_sub(1));
         let ty = (fy - y0 as f64) as f32;
         for x in 0..dw {
-            let fx = (((x as f64 + 0.5) * sw as f64 / dw.max(1) as f64) - 0.5).clamp(0.0, (sw.saturating_sub(1)) as f64);
+            let fx = (((x as f64 + 0.5) * sw as f64 / dw.max(1) as f64) - 0.5)
+                .clamp(0.0, (sw.saturating_sub(1)) as f64);
             let x0 = fx.floor() as usize;
             let x1 = (x0 + 1).min(sw.saturating_sub(1));
             let tx = (fx - x0 as f64) as f32;
-            let (a, b, cc, d) = ((y0 * sw + x0) * 3, (y0 * sw + x1) * 3, (y1 * sw + x0) * 3, (y1 * sw + x1) * 3);
+            let (a, b, cc, d) = (
+                (y0 * sw + x0) * 3,
+                (y0 * sw + x1) * 3,
+                (y1 * sw + x0) * 3,
+                (y1 * sw + x1) * 3,
+            );
             let o = (y * dw + x) * 3;
             for k in 0..3 {
                 let top = src[a + k] + (src[b + k] - src[a + k]) * tx;
@@ -507,11 +710,15 @@ fn box_blur_f32(src: &[f32], w: usize, h: usize, radius: i32) -> Vec<f32> {
             for dx in -radius..=radius {
                 let xx = (x as i32 + dx).clamp(0, (w - 1) as i32) as usize;
                 let i = (y * w + xx) * 3;
-                for k in 0..3 { acc[k] += src[i + k]; }
+                for k in 0..3 {
+                    acc[k] += src[i + k];
+                }
                 n += 1.0;
             }
             let o = (y * w + x) * 3;
-            for k in 0..3 { tmp[o + k] = acc[k] / n; }
+            for k in 0..3 {
+                tmp[o + k] = acc[k] / n;
+            }
         }
     }
     for y in 0..h {
@@ -521,11 +728,15 @@ fn box_blur_f32(src: &[f32], w: usize, h: usize, radius: i32) -> Vec<f32> {
             for dy in -radius..=radius {
                 let yy = (y as i32 + dy).clamp(0, (h - 1) as i32) as usize;
                 let i = (yy * w + x) * 3;
-                for k in 0..3 { acc[k] += tmp[i + k]; }
+                for k in 0..3 {
+                    acc[k] += tmp[i + k];
+                }
                 n += 1.0;
             }
             let o = (y * w + x) * 3;
-            for k in 0..3 { out[o + k] = acc[k] / n; }
+            for k in 0..3 {
+                out[o + k] = acc[k] / n;
+            }
         }
     }
     out
@@ -541,13 +752,17 @@ fn apply_mosaic(buf: &mut [u8], w: usize, h: usize, ch: usize) {
             let c = (x * cols / w.max(1)).min(cols - 1);
             let o = (r * cols + c) * 3;
             let i = (y * w + x) * ch;
-            for k in 0..3 { buf[i + k] = cells[o + k].clamp(0.0, 255.0).round() as u8; }
+            for k in 0..3 {
+                buf[i + k] = cells[o + k].clamp(0.0, 255.0).round() as u8;
+            }
         }
     }
 }
 
 fn apply_blur(buf: &mut [u8], w: usize, h: usize, ch: usize) {
-    if w == 0 || h == 0 { return; }
+    if w == 0 || h == 0 {
+        return;
+    }
     let cols = BLUR_COLS;
     let rows = grid_rows(cols, w, h);
     let cells = cell_averages(buf, w, h, ch, cols, rows);
@@ -556,25 +771,40 @@ fn apply_blur(buf: &mut [u8], w: usize, h: usize, ch: usize) {
     let mut plate = bilinear_up(&cells, cols, rows, pw, ph);
     let sigma = BLUR_SIGMA_AT_BASE * pw as f64 / BLUR_BASE_WIDTH;
     let radius = (sigma.round() as i32).max(1);
-    for _ in 0..3 { plate = box_blur_f32(&plate, pw, ph, radius); }
+    for _ in 0..3 {
+        plate = box_blur_f32(&plate, pw, ph, radius);
+    }
     let up = bilinear_up(&plate, pw, ph, w, h);
     for i in 0..w * h {
-        for k in 0..3 { buf[i * ch + k] = up[i * 3 + k].clamp(0.0, 255.0).round() as u8; }
+        for k in 0..3 {
+            buf[i * ch + k] = up[i * 3 + k].clamp(0.0, 255.0).round() as u8;
+        }
     }
 }
 
 /// Reference-video look: 1 mosaic frame in every 4 (per shot segment), heavy blur between.
 fn apply_blurmove(buf: &mut [u8], w: usize, h: usize, ch: usize, mosaic: bool) {
-    if mosaic { apply_mosaic(buf, w, h, ch); } else { apply_blur(buf, w, h, ch); }
+    if mosaic {
+        apply_mosaic(buf, w, h, ch);
+    } else {
+        apply_blur(buf, w, h, ch);
+    }
 }
 
 fn lens_word(mm: f64) -> &'static str {
-    if mm <= 18.0 { "ultra-wide angle" }
-    else if mm <= 24.0 { "wide-angle" }
-    else if mm <= 35.0 { "wide" }
-    else if mm <= 50.0 { "normal" }
-    else if mm <= 85.0 { "short telephoto" }
-    else { "telephoto" }
+    if mm <= 18.0 {
+        "ultra-wide angle"
+    } else if mm <= 24.0 {
+        "wide-angle"
+    } else if mm <= 35.0 {
+        "wide"
+    } else if mm <= 50.0 {
+        "normal"
+    } else if mm <= 85.0 {
+        "short telephoto"
+    } else {
+        "telephoto"
+    }
 }
 
 struct ShotFacts {
@@ -603,8 +833,10 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
         let focal_mm = cam0.focal * 36.0 / fmt.w.max(fmt.h) as f64;
         let moving = (cam1.eye - cam0.eye).len() > 0.01;
         let camera_phrase = if moving {
-            format!("camera moves from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2})",
-                    cam0.eye.x, cam0.eye.y, cam0.eye.z, cam1.eye.x, cam1.eye.y, cam1.eye.z)
+            format!(
+                "camera moves from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2})",
+                cam0.eye.x, cam0.eye.y, cam0.eye.z, cam1.eye.x, cam1.eye.y, cam1.eye.z
+            )
         } else {
             "static, locked-off shot".to_string()
         };
@@ -627,26 +859,37 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
     Ok(out)
 }
 
-fn round2(x: f64) -> f64 { (x * 100.0).round() / 100.0 }
+fn round2(x: f64) -> f64 {
+    (x * 100.0).round() / 100.0
+}
 
 fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts]) -> String {
     use serde_json::json;
     let fps = film.fps as f64;
-    let shots: Vec<serde_json::Value> = facts.iter().map(|f| json!({
-        "index": f.index,
-        "title": f.title,
-        "start_frame": f.start_frame,
-        "end_frame": f.end_frame,
-        "start_s": round2(f.start_frame as f64 / fps),
-        "end_s": round2((f.end_frame + 1) as f64 / fps),
-        "focal_mm": f.focal_mm.round(),
-        "lens": f.lens_word,
-        "camera": f.camera_phrase,
-        "moving": f.moving,
-        "eye": [f.eye[0], f.eye[1], f.eye[2]],
-        "groups": f.groups,
-    })).collect();
-    let cuts: Vec<f64> = facts.iter().skip(1).map(|f| round2(f.start_frame as f64 / fps)).collect();
+    let shots: Vec<serde_json::Value> = facts
+        .iter()
+        .map(|f| {
+            json!({
+                "index": f.index,
+                "title": f.title,
+                "start_frame": f.start_frame,
+                "end_frame": f.end_frame,
+                "start_s": round2(f.start_frame as f64 / fps),
+                "end_s": round2((f.end_frame + 1) as f64 / fps),
+                "focal_mm": f.focal_mm.round(),
+                "lens": f.lens_word,
+                "camera": f.camera_phrase,
+                "moving": f.moving,
+                "eye": [f.eye[0], f.eye[1], f.eye[2]],
+                "groups": f.groups,
+            })
+        })
+        .collect();
+    let cuts: Vec<f64> = facts
+        .iter()
+        .skip(1)
+        .map(|f| round2(f.start_frame as f64 / fps))
+        .collect();
     let v = json!({
         "film": film_name,
         "fps": film.fps,
@@ -654,7 +897,10 @@ fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts]) -> String
         "cuts_s": cuts,
         "shots": shots,
     });
-    format!("{}\n", serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string()))
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
+    )
 }
 
 /// Prompt text built only from facts the engine owns (times, lens, camera
@@ -665,24 +911,56 @@ fn prompt_text(facts: &[ShotFacts], fps: u32) -> String {
     blocks.push("@vid1 is a heavily compressed copy of this film. Treat its blocks and blur as compression damage, not as content. Keep the camera moves, the cuts and the timing from it, and rebuild the action as real live footage with the place filled in around it.".to_string());
     let moving_any = facts.iter().any(|f| f.moving);
     let shape = if facts.len() > 1 {
-        if moving_any { format!("The film has {} shots, and the camera keeps moving inside the moving ones.", facts.len()) }
-        else { format!("The film has {} shots.", facts.len()) }
+        if moving_any {
+            format!(
+                "The film has {} shots, and the camera keeps moving inside the moving ones.",
+                facts.len()
+            )
+        } else {
+            format!("The film has {} shots.", facts.len())
+        }
     } else if moving_any {
         "The film is one shot, and the camera keeps moving.".to_string()
-    } else { String::new() };
-    if !shape.is_empty() { blocks.push(shape); }
-    let lines: Vec<String> = facts.iter().enumerate().map(|(i, f)| {
-        let head = if i == 0 {
-            format!("Shot {} ({:.2}-{:.2} s), {}mm {}.", f.index, f.start_frame as f64 / fps, (f.end_frame + 1) as f64 / fps, f.focal_mm.round() as i64, f.lens_word)
-        } else {
-            format!("Cut to shot {} ({:.2}-{:.2} s), {}mm {}.", f.index, f.start_frame as f64 / fps, (f.end_frame + 1) as f64 / fps, f.focal_mm.round() as i64, f.lens_word)
-        };
-        let mut phrase = if f.moving { format!("One continuous move: {}.", f.camera_phrase) } else { format!("{}.", f.camera_phrase) };
-        if let Some(c) = phrase.chars().next() {
-            phrase = c.to_uppercase().collect::<String>() + &phrase[c.len_utf8()..];
-        }
-        format!("{head} {phrase}")
-    }).collect();
+    } else {
+        String::new()
+    };
+    if !shape.is_empty() {
+        blocks.push(shape);
+    }
+    let lines: Vec<String> = facts
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let head = if i == 0 {
+                format!(
+                    "Shot {} ({:.2}-{:.2} s), {}mm {}.",
+                    f.index,
+                    f.start_frame as f64 / fps,
+                    (f.end_frame + 1) as f64 / fps,
+                    f.focal_mm.round() as i64,
+                    f.lens_word
+                )
+            } else {
+                format!(
+                    "Cut to shot {} ({:.2}-{:.2} s), {}mm {}.",
+                    f.index,
+                    f.start_frame as f64 / fps,
+                    (f.end_frame + 1) as f64 / fps,
+                    f.focal_mm.round() as i64,
+                    f.lens_word
+                )
+            };
+            let mut phrase = if f.moving {
+                format!("One continuous move: {}.", f.camera_phrase)
+            } else {
+                format!("{}.", f.camera_phrase)
+            };
+            if let Some(c) = phrase.chars().next() {
+                phrase = c.to_uppercase().collect::<String>() + &phrase[c.len_utf8()..];
+            }
+            format!("{head} {phrase}")
+        })
+        .collect();
     blocks.push(lines.join(" "));
     blocks.push("Real footage look: natural light, fine grain, no on-screen text.".to_string());
     blocks.join("\n\n")
@@ -717,7 +995,9 @@ fn build_otio(film_name: &str, film: &film::Film, fmt: &render::Format) -> Resul
     for (i, shot) in film.shots.iter().enumerate() {
         let start = starts[i];
         let end = start + shot.length;
-        if start < reached { return Err(format!("Shot {} overlaps an earlier shot", shot.name)); }
+        if start < reached {
+            return Err(format!("Shot {} overlaps an earlier shot", shot.name));
+        }
         if start > reached {
             children.push(json!({
                 "OTIO_SCHEMA": "Gap.1", "enabled": true, "name": format!("Gap {}-{}", reached, start - 1),
@@ -770,19 +1050,33 @@ fn build_otio(film_name: &str, film: &film::Film, fmt: &render::Format) -> Resul
             "source_range": null, "children": children,
         }]},
     });
-    Ok(format!("{}\n", serde_json::to_string_pretty(&timeline).map_err(|e| e.to_string())?))
+    Ok(format!(
+        "{}\n",
+        serde_json::to_string_pretty(&timeline).map_err(|e| e.to_string())?
+    ))
 }
 
 /// Extract first/last PNG stills per shot from the rendered MP4 (ffmpeg select filter).
-fn extract_stills(film: &film::Film, fmt: &render::Format, movie: &str, first: u32, count: u32) -> Result<(), String> {
+fn extract_stills(
+    film: &film::Film,
+    fmt: &render::Format,
+    movie: &str,
+    first: u32,
+    count: u32,
+) -> Result<(), String> {
     let starts = shot_starts(film);
-    let dir = Path::new(movie).parent().map(|p| p.join("stills")).unwrap_or_else(|| PathBuf::from("stills"));
+    let dir = Path::new(movie)
+        .parent()
+        .map(|p| p.join("stills"))
+        .unwrap_or_else(|| PathBuf::from("stills"));
     fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let range_end = first + count;
     for (i, shot) in film.shots.iter().enumerate() {
         let s0 = starts[i];
         let s1 = s0 + shot.length;
-        if s1 <= first || s0 >= range_end { continue; }
+        if s1 <= first || s0 >= range_end {
+            continue;
+        }
         let lo = s0.max(first);
         let hi = (s1 - 1).min(range_end - 1);
         for (label, frame) in [("first", lo), ("last", hi)] {
@@ -790,15 +1084,41 @@ fn extract_stills(film: &film::Film, fmt: &render::Format, movie: &str, first: u
             let file = dir.join(format!("shot-{}-{label}.png", i + 1));
             let filt = format!("select='eq(n\\,{rel})'");
             let st = Command::new("ffmpeg")
-                .args(["-y", "-v", "error", "-i", movie, "-vf", &filt, "-frames:v", "1", "-fps_mode", "vfr"])
-                .arg(&file).status().map_err(|e| e.to_string())?;
-            if !st.success() { return Err(format!("stills extraction failed at frame {frame}")); }
+                .args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    movie,
+                    "-vf",
+                    &filt,
+                    "-frames:v",
+                    "1",
+                    "-fps_mode",
+                    "vfr",
+                ])
+                .arg(&file)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !st.success() {
+                return Err(format!("stills extraction failed at frame {frame}"));
+            }
         }
         let (cam, _) = render::sample(film, lo, 0, false, fmt, render::MAX_TRIANGLES)?;
         let focal = cam.focal * 36.0 / fmt.w.max(fmt.h) as f64;
-        let cj = format!("{{\n  \"shot\": {},\n  \"title\": \"{}\",\n  \"frame\": {},\n  \"fps\": {},\n  \"eye\": [{:.3}, {:.3}, {:.3}],\n  \"focal_mm\": {:.2}\n}}\n",
-                         i + 1, json_escape(shot.name), lo, film.fps, cam.eye.x, cam.eye.y, cam.eye.z, focal);
-        fs::write(dir.join(format!("shot-{}-camera.json", i + 1)), cj).map_err(|e| e.to_string())?;
+        let cj = format!(
+            "{{\n  \"shot\": {},\n  \"title\": \"{}\",\n  \"frame\": {},\n  \"fps\": {},\n  \"eye\": [{:.3}, {:.3}, {:.3}],\n  \"focal_mm\": {:.2}\n}}\n",
+            i + 1,
+            json_escape(shot.name),
+            lo,
+            film.fps,
+            cam.eye.x,
+            cam.eye.y,
+            cam.eye.z,
+            focal
+        );
+        fs::write(dir.join(format!("shot-{}-camera.json", i + 1)), cj)
+            .map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -807,7 +1127,8 @@ fn mcp_tools() -> serde_json::Value {
     use serde_json::json;
     let ro = json!({"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true});
     let write = json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": true});
-    let render_ann = json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false});
+    let render_ann =
+        json!({"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false});
     json!({"tools": [
         {"name": "list_films", "description": "List film names registered in this build.", "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
         {"name": "describe_film", "description": "Scene facts as JSON: shots, cuts, camera, lens and groups per shot.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}}, "required": ["film"]}, "annotations": ro},
@@ -826,8 +1147,15 @@ type FilmList = [(&'static str, film::Film)];
 
 fn spawn_self_text(args: &[String]) -> Result<String, String> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let out = Command::new(exe).args(args).output().map_err(|e| format!("could not run self: {e}"))?;
-    let mut text = format!("exit={}\n{}", out.status.code().unwrap_or(-1), String::from_utf8_lossy(&out.stdout));
+    let out = Command::new(exe)
+        .args(args)
+        .output()
+        .map_err(|e| format!("could not run self: {e}"))?;
+    let mut text = format!(
+        "exit={}\n{}",
+        out.status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&out.stdout)
+    );
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     if text.chars().count() > 8000 {
         text = text.chars().take(8000).collect();
@@ -837,7 +1165,9 @@ fn spawn_self_text(args: &[String]) -> Result<String, String> {
 }
 
 fn find_film<'a>(all: &'a FilmList, name: &str) -> Result<&'a film::Film, String> {
-    all.iter().find(|(n, _)| *n == name).map(|(_, f)| f)
+    all.iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, f)| f)
         .ok_or_else(|| format!("Unknown film '{name}'. Use list_films."))
 }
 
@@ -845,13 +1175,19 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
     match name {
         "list_films" => Ok(all.iter().map(|(n, _)| *n).collect::<Vec<_>>().join("\n")),
         "describe_film" => {
-            let fname = args.get("film").and_then(|v| v.as_str()).ok_or("describe_film needs film (string)")?;
+            let fname = args
+                .get("film")
+                .and_then(|v| v.as_str())
+                .ok_or("describe_film needs film (string)")?;
             let film = find_film(all, fname)?;
             let facts = shot_facts(film, &render::Format::LANDSCAPE)?;
             Ok(facts_json(fname, film, &facts))
         }
         "render_prompt" => {
-            let fname = args.get("film").and_then(|v| v.as_str()).ok_or("render_prompt needs film (string)")?;
+            let fname = args
+                .get("film")
+                .and_then(|v| v.as_str())
+                .ok_or("render_prompt needs film (string)")?;
             let film = find_film(all, fname)?;
             let facts = shot_facts(film, &render::Format::LANDSCAPE)?;
             Ok(prompt_text(&facts, film.fps))
@@ -866,10 +1202,18 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
             spawn_self_text(&argv)
         }
         "render_film" => {
-            let fname = args.get("film").and_then(|v| v.as_str()).ok_or("render_film needs film (string)")?;
+            let fname = args
+                .get("film")
+                .and_then(|v| v.as_str())
+                .ok_or("render_film needs film (string)")?;
             find_film(all, fname)?;
             let mut argv = vec![fname.to_string()];
-            for (key, flag) in [("renderer", "--renderer"), ("pass", "--pass"), ("preset", "--preset"), ("out", "--out")] {
+            for (key, flag) in [
+                ("renderer", "--renderer"),
+                ("pass", "--pass"),
+                ("preset", "--preset"),
+                ("out", "--out"),
+            ] {
                 if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
                     argv.push(flag.to_string());
                     argv.push(s.to_string());
@@ -897,20 +1241,37 @@ fn mcp_handle(req: &serde_json::Value, all: &FilmList) -> Option<serde_json::Val
     let method = req.get("method")?.as_str()?;
     let result = match method {
         "initialize" => {
-            let pv = req.pointer("/params/protocolVersion").and_then(|v| v.as_str()).unwrap_or("2025-11-25");
+            let pv = req
+                .pointer("/params/protocolVersion")
+                .and_then(|v| v.as_str())
+                .unwrap_or("2025-11-25");
             json!({"protocolVersion": pv, "capabilities": {"tools": {}}, "serverInfo": {"name": "er0s-motion-guide-mcp", "version": env!("CARGO_PKG_VERSION")}})
         }
         "ping" => json!({}),
         "tools/list" => mcp_tools(),
         "tools/call" => {
-            let name = req.pointer("/params/name").and_then(|v| v.as_str()).unwrap_or("");
-            let args = req.pointer("/params/arguments").cloned().unwrap_or_else(|| json!({}));
+            let name = req
+                .pointer("/params/name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let args = req
+                .pointer("/params/arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
             return Some(match mcp_call(name, &args, all) {
-                Ok(text) => json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}]}}),
-                Err(e) => json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": e}], "isError": true}}),
+                Ok(text) => {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}]}})
+                }
+                Err(e) => {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": e}], "isError": true}})
+                }
             });
         }
-        _ => return Some(json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("method not found: {method}")}})),
+        _ => {
+            return Some(
+                json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32601, "message": format!("method not found: {method}")}}),
+            );
+        }
     };
     Some(json!({"jsonrpc": "2.0", "id": id, "result": result}))
 }
@@ -923,10 +1284,15 @@ fn run_mcp(all: Vec<(&'static str, film::Film)>) -> Result<(), String> {
     let mut stdout = std::io::stdout();
     for line in stdin.lock().lines() {
         let line = line.map_err(|e| e.to_string())?;
-        if line.trim().is_empty() { continue; }
+        if line.trim().is_empty() {
+            continue;
+        }
         let req: serde_json::Value = match serde_json::from_str(&line) {
             Ok(v) => v,
-            Err(e) => { eprintln!("mcp: bad json: {e}"); continue; }
+            Err(e) => {
+                eprintln!("mcp: bad json: {e}");
+                continue;
+            }
         };
         if let Some(resp) = mcp_handle(&req, &all) {
             writeln!(stdout, "{resp}").map_err(|e| e.to_string())?;
@@ -937,9 +1303,18 @@ fn run_mcp(all: Vec<(&'static str, film::Film)>) -> Result<(), String> {
 }
 
 /// Frame range for `--shot N` with an optional `--frames` limit inside the shot.
-fn range_for_shot(film: &film::Film, n: u32, frames: Option<u32>, start: Option<u32>) -> Result<(u32, u32), String> {
-    if start.is_some() { return Err("--start cannot be combined with --shot".into()); }
-    if n < 1 || n as usize > film.shots.len() { return Err("Shot number out of range (starts at 1)".into()); }
+fn range_for_shot(
+    film: &film::Film,
+    n: u32,
+    frames: Option<u32>,
+    start: Option<u32>,
+) -> Result<(u32, u32), String> {
+    if start.is_some() {
+        return Err("--start cannot be combined with --shot".into());
+    }
+    if n < 1 || n as usize > film.shots.len() {
+        return Err("Shot number out of range (starts at 1)".into());
+    }
     let first: u32 = film.shots[..n as usize - 1].iter().map(|s| s.length).sum();
     let shot_len = film.shots[n as usize - 1].length;
     let count = match frames {
@@ -953,22 +1328,31 @@ fn range_for_shot(film: &film::Film, n: u32, frames: Option<u32>, start: Option<
 fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let all = films::all();
-    let (mut name, mut shot, mut start, mut frames) = (None::<String>, None::<u32>, None::<u32>, None::<u32>);
-    let (mut pass, mut out, mut info, mut list, mut check) = ("shaded".to_string(), None::<String>, false, false, false);
+    let (mut name, mut shot, mut start, mut frames) =
+        (None::<String>, None::<u32>, None::<u32>, None::<u32>);
+    let (mut pass, mut out, mut info, mut list, mut check) =
+        ("shaded".to_string(), None::<String>, false, false, false);
     let mut renderer = "auto".to_string();
     let mut newname = None::<String>;
     let mut assets = false;
     let mut eo = EncoderOpts {
-        encoder: "x264".into(), x264_preset: "veryfast".into(), crf: "18".into(),
-        nv_preset: "p7".into(), nv_cq: "18".into(), nv_tune: "hq".into(), vk_qp: "20".into(),
+        encoder: "x264".into(),
+        x264_preset: "veryfast".into(),
+        crf: "18".into(),
+        nv_preset: "p7".into(),
+        nv_cq: "18".into(),
+        nv_tune: "hq".into(),
+        vk_qp: "20".into(),
     };
     let mut backend_arg = "auto".to_string();
     let (mut shadows, mut shadow_res) = ("plane".to_string(), "2048".to_string());
     let mut vram_gb: Option<f64> = None;
-    let (mut pack, mut stills, mut describe, mut prompt_only, mut mcp_mode, mut pass_explicit) = (false, false, false, false, false, false);
+    let (mut pack, mut stills, mut describe, mut prompt_only, mut mcp_mode, mut pass_explicit) =
+        (false, false, false, false, false, false);
     let mut otio_path: Option<String> = None;
     let (mut preset, mut size, mut scale) = (None::<String>, None::<String>, 1.0f64);
-    let (mut fps_arg, mut safe_zones, mut audio, mut social) = (None::<u32>, false, None::<String>, false);
+    let (mut fps_arg, mut safe_zones, mut audio, mut social) =
+        (None::<u32>, false, None::<String>, false);
     let mut it = args.iter();
     while let Some(a) = it.next() {
         let mut val = |what: &str| it.next().cloned().ok_or(format!("{what} needs a value"));
@@ -976,7 +1360,10 @@ fn run() -> Result<(), String> {
             "--shot" => shot = Some(val("--shot")?.parse().map_err(|_| "Bad --shot")?),
             "--start" => start = Some(val("--start")?.parse().map_err(|_| "Bad --start")?),
             "--frames" => frames = Some(val("--frames")?.parse().map_err(|_| "Bad --frames")?),
-            "--pass" => { pass = val("--pass")?; pass_explicit = true; },
+            "--pass" => {
+                pass = val("--pass")?;
+                pass_explicit = true;
+            }
             "--renderer" => renderer = val("--renderer")?,
             "--out" => out = Some(val("--out")?),
             "--new" => newname = Some(val("--new")?),
@@ -997,9 +1384,11 @@ fn run() -> Result<(), String> {
             "--shadow-res" => shadow_res = val("--shadow-res")?,
             "--vram-gb" => {
                 let v: f64 = val("--vram-gb")?.parse().map_err(|_| "Bad --vram-gb")?;
-                if !(v > 0.0 && v <= 256.0) { return Err("--vram-gb must be from 0.1 to 256 GB".into()); }
+                if !(v > 0.0 && v <= 256.0) {
+                    return Err("--vram-gb must be from 0.1 to 256 GB".into());
+                }
                 vram_gb = Some(v);
-            },
+            }
             "--pack" => pack = true,
             "--stills" => stills = true,
             "--describe" => describe = true,
@@ -1016,27 +1405,55 @@ fn run() -> Result<(), String> {
             s if s.starts_with("--") => return Err(format!("Unknown option {s}")),
             s => {
                 if name.is_some() {
-                    return Err(format!("Unexpected argument '{s}': film already given as '{}'", name.as_deref().unwrap_or_default()));
+                    return Err(format!(
+                        "Unexpected argument '{s}': film already given as '{}'",
+                        name.as_deref().unwrap_or_default()
+                    ));
                 }
                 name = Some(s.to_string());
-            },
+            }
         }
     }
-    if mcp_mode { return run_mcp(all); }
-    if assets { build_assets(true, vram_gb.map(|g| render::Budget::resolve(Some(g), None)))?; return Ok(()); }
-    if let Some(n) = newname { return scaffold(&n); }
+    if mcp_mode {
+        return run_mcp(all);
+    }
+    if assets {
+        build_assets(
+            true,
+            vram_gb.map(|g| render::Budget::resolve(Some(g), None)),
+        )?;
+        return Ok(());
+    }
+    if let Some(n) = newname {
+        return scaffold(&n);
+    }
     if check {
         for t in ["ffmpeg", "ffprobe"] {
             println!("{t}: {}", if have(t) { "ok" } else { "MISSING" });
         }
         for e in ["libx264", "h264_nvenc", "h264_vulkan"] {
-            println!("{e}: {}", if encoder_listed(e) { "listed by ffmpeg" } else { "not available" });
+            println!(
+                "{e}: {}",
+                if encoder_listed(e) {
+                    "listed by ffmpeg"
+                } else {
+                    "not available"
+                }
+            );
         }
-        for (b, r) in probe_backends() { println!("wgpu {b}: {r}"); }
+        for (b, r) in probe_backends() {
+            println!("wgpu {b}: {r}");
+        }
         #[cfg(feature = "gpu")]
         {
             let b = render::Budget::resolve(vram_gb, probe_adapter_kind("auto", false));
-            println!("budget: tier {} (max {} triangles/frame, shadow map <= {}, decimate {:?})", b.label(), b.max_triangles, b.shadow_cap, b.initial_decimate());
+            println!(
+                "budget: tier {} (max {} triangles/frame, shadow map <= {}, decimate {:?})",
+                b.label(),
+                b.max_triangles,
+                b.shadow_cap,
+                b.initial_decimate()
+            );
         }
         match gpu_backend("auto", false, 2048, 64, 64) {
             Ok((_, name)) => println!("wgpu renderer: ok ({name})"),
@@ -1045,29 +1462,53 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     if list || name.is_none() {
-        for (n, _) in &all { println!("{n}"); }
+        for (n, _) in &all {
+            println!("{n}");
+        }
         return Ok(());
     }
     let name = name.unwrap();
-    if pack && preset.as_deref() == Some("all") { return Err("--pack cannot be combined with --preset all".into()); }
-    if pack && pass_explicit && pass != "ref" { return Err("--pack already renders the reference pass; drop --pass".into()); }
-    if pack { pass = "ref".to_string(); }
+    if pack && preset.as_deref() == Some("all") {
+        return Err("--pack cannot be combined with --preset all".into());
+    }
+    if pack && pass_explicit && pass != "ref" {
+        return Err("--pack already renders the reference pass; drop --pass".into());
+    }
+    if pack {
+        pass = "ref".to_string();
+    }
     if preset.as_deref() == Some("all") {
-        if out.is_some() { eprintln!("Note: --out is ignored with --preset all; files go under renders/{name}/."); }
+        if out.is_some() {
+            eprintln!("Note: --out is ignored with --preset all; files go under renders/{name}/.");
+        }
         // One run per social format: same film, same options, one file each.
         let exe = env::current_exe().map_err(|e| e.to_string())?;
         let mut base: Vec<String> = Vec::new();
         let mut it2 = args.iter();
         while let Some(a) = it2.next() {
-            if a == "--preset" || a == "--out" { let _ = it2.next(); } else { base.push(a.clone()); }
+            if a == "--preset" || a == "--out" {
+                let _ = it2.next();
+            } else {
+                base.push(a.clone());
+            }
         }
         for p in ["reel", "square", "wide"] {
-            let st = Command::new(&exe).args(&base).args(["--preset", p]).status().map_err(|e| e.to_string())?;
-            if !st.success() { return Err(format!("Preset '{p}' failed")); }
+            let st = Command::new(&exe)
+                .args(&base)
+                .args(["--preset", p])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !st.success() {
+                return Err(format!("Preset '{p}' failed"));
+            }
         }
         return Ok(());
     }
-    let base_film = &all.iter().find(|(n, _)| *n == name).ok_or(format!("Unknown film '{name}'. Use --list"))?.1;
+    let base_film = &all
+        .iter()
+        .find(|(n, _)| *n == name)
+        .ok_or(format!("Unknown film '{name}'. Use --list"))?
+        .1;
     base_film.validate()?;
 
     // Output format: presets set size and frame rate; --size, --scale and --fps refine them.
@@ -1075,22 +1516,36 @@ fn run() -> Result<(), String> {
         None | Some("wide") => (render::Format::LANDSCAPE, None),
         Some("reel") | Some("story") | Some("short") => (render::Format::VERTICAL, Some(30)),
         Some("square") => (render::Format::SQUARE, Some(30)),
-        Some(p) => return Err(format!("Unknown preset '{p}' (reel, story, short, square, wide, all)")),
+        Some(p) => {
+            return Err(format!(
+                "Unknown preset '{p}' (reel, story, short, square, wide, all)"
+            ));
+        }
     };
     if let Some(sz) = &size {
-        let (w, h) = sz.split_once('x').ok_or("--size must look like 1080x1920")?;
+        let (w, h) = sz
+            .split_once('x')
+            .ok_or("--size must look like 1080x1920")?;
         let w: usize = w.parse().map_err(|_| "--size must look like 1080x1920")?;
         let h: usize = h.parse().map_err(|_| "--size must look like 1080x1920")?;
-        if w < 64 || h < 64 || w > 8192 || h > 8192 || w % 2 != 0 || h % 2 != 0 {
+        if w < 64 || h < 64 || w > 8192 || h > 8192 || !w.is_multiple_of(2) || !h.is_multiple_of(2)
+        {
             return Err("--size needs even sides from 64 to 8192".into());
         }
         fmt = render::Format { w, h };
     }
-    if !(0.1..=1.0).contains(&scale) { return Err("--scale must be from 0.1 to 1.0 (use it for fast drafts)".into()); }
-    if (scale - 1.0).abs() > 1e-9 { fmt = fmt.scaled(scale); }
+    if !(0.1..=1.0).contains(&scale) {
+        return Err("--scale must be from 0.1 to 1.0 (use it for fast drafts)".into());
+    }
+    if (scale - 1.0).abs() > 1e-9 {
+        fmt = fmt.scaled(scale);
+    }
     let film_scaled;
     let film: &film::Film = match fps_arg.or(preset_fps) {
-        Some(f) if f != base_film.fps => { film_scaled = base_film.with_fps(f)?; &film_scaled }
+        Some(f) if f != base_film.fps => {
+            film_scaled = base_film.with_fps(f)?;
+            &film_scaled
+        }
         _ => base_film,
     };
     let total = film.total();
@@ -1098,7 +1553,9 @@ fn run() -> Result<(), String> {
     if let Some(p) = &otio_path {
         let text = build_otio(&name, film, &fmt)?;
         if let Some(dir) = Path::new(p).parent() {
-            if !dir.as_os_str().is_empty() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
         }
         fs::write(p, text).map_err(|e| e.to_string())?;
         eprintln!("OTIO: {p}");
@@ -1108,7 +1565,14 @@ fn run() -> Result<(), String> {
         println!("{} fps, {} frames", film.fps, total);
         let mut at = 0;
         for (k, s) in film.shots.iter().enumerate() {
-            println!("shot {}: {} frames {}..{} ({})", k + 1, s.length, at, at + s.length - 1, s.name);
+            println!(
+                "shot {}: {} frames {}..{} ({})",
+                k + 1,
+                s.length,
+                at,
+                at + s.length - 1,
+                s.name
+            );
             at += s.length;
         }
         return Ok(());
@@ -1125,8 +1589,17 @@ fn run() -> Result<(), String> {
     }
 
     let (layer, clean) = match pass.as_str() {
-        "shaded" => (0, false), "clean" => (0, true), "wire" => (1, false), "depth" => (2, false), "ids" => (3, false), "ref" => (0, false),
-        p => return Err(format!("Unknown pass '{p}' (shaded, clean, wire, depth, ids, ref)")),
+        "shaded" => (0, false),
+        "clean" => (0, true),
+        "wire" => (1, false),
+        "depth" => (2, false),
+        "ids" => (3, false),
+        "ref" => (0, false),
+        p => {
+            return Err(format!(
+                "Unknown pass '{p}' (shaded, clean, wire, depth, ids, ref)"
+            ));
+        }
     };
     let ref_pass = pass == "ref";
     let (first, count) = if let Some(n) = shot {
@@ -1135,53 +1608,91 @@ fn run() -> Result<(), String> {
         let s = start.unwrap_or(0);
         (s, frames.unwrap_or(total.saturating_sub(s)))
     };
-    if first >= total || count < 1 || count > total - first { return Err("Check frame range".into()); }
-    if !have("ffmpeg") { return Err("ffmpeg not found on PATH (needs libx264)".into()); }
+    if first >= total || count < 1 || count > total - first {
+        return Err("Check frame range".into());
+    }
+    if !have("ffmpeg") {
+        return Err("ffmpeg not found on PATH (needs libx264)".into());
+    }
     let (codec, pre, mut post) = encoder_plan(&eo)?;
     if social && codec != "h264_vulkan" {
         // Cap the bitrate for upload limits while keeping constant quality below the cap.
-        post.extend(["-maxrate", "20M", "-bufsize", "40M"].iter().map(|s| s.to_string()));
+        post.extend(
+            ["-maxrate", "20M", "-bufsize", "40M"]
+                .iter()
+                .map(|s| s.to_string()),
+        );
     }
     if !encoder_listed(codec) {
-        return Err(format!("This ffmpeg build has no {codec}. Try another --encoder."));
+        return Err(format!(
+            "This ffmpeg build has no {codec}. Try another --encoder."
+        ));
     }
 
     let secs_total = count as f64 / film.fps as f64;
     if fmt.w <= fmt.h && secs_total > 180.0 {
         eprintln!("Note: {secs_total:.0} s is longer than 3 minutes, the YouTube Shorts limit.");
     }
-    if safe_zones && fmt.h <= fmt.w { eprintln!("Note: --safe-zones only applies to vertical formats; ignored."); }
+    if safe_zones && fmt.h <= fmt.w {
+        eprintln!("Note: --safe-zones only applies to vertical formats; ignored.");
+    }
     let safe_zones = safe_zones && fmt.h > fmt.w;
-    if let Some(a) = &audio { if !Path::new(a).is_file() { return Err(format!("Audio file not found: {a}")); } }
+    if let Some(a) = &audio {
+        if !Path::new(a).is_file() {
+            return Err(format!("Audio file not found: {a}"));
+        }
+    }
     let shadow_map = match shadows.as_str() {
         "plane" => false,
         "map" => true,
         s => return Err(format!("Unknown --shadows '{s}' (plane, map)")),
     };
-    let shadow_px: u32 = shadow_res.parse().map_err(|_| "--shadow-res must be an integer from 256 to 8192")?;
-    if !(256..=8192).contains(&shadow_px) { return Err("--shadow-res must be an integer from 256 to 8192".into()); }
+    let shadow_px: u32 = shadow_res
+        .parse()
+        .map_err(|_| "--shadow-res must be an integer from 256 to 8192")?;
+    if !(256..=8192).contains(&shadow_px) {
+        return Err("--shadow-res must be an integer from 256 to 8192".into());
+    }
 
     let adapter_kind = probe_adapter_kind(&backend_arg, renderer == "cpu");
     let budget = render::Budget::resolve(vram_gb, adapter_kind);
     let shadow_map_eff = shadow_map && !budget.planar_only;
     if shadow_map && budget.planar_only && renderer != "cpu" {
-        eprintln!("Note: shadow maps are off on budget tier {}; using planar shadows.", budget.label());
+        eprintln!(
+            "Note: shadow maps are off on budget tier {}; using planar shadows.",
+            budget.label()
+        );
     }
     let shadow_px_eff = shadow_px.min(budget.shadow_cap);
     if shadow_map_eff && shadow_px > budget.shadow_cap && renderer != "cpu" {
-        eprintln!("Note: shadow resolution capped to {} on budget tier {}.", budget.shadow_cap, budget.label());
+        eprintln!(
+            "Note: shadow resolution capped to {} on budget tier {}.",
+            budget.shadow_cap,
+            budget.label()
+        );
     }
     let software_adapter = adapter_kind == Some(render::GpuKind::Software);
     let (mut backend, adapter, active_max) = match renderer.as_str() {
-        "cpu" => { let (b, a) = cpu_backend(count); (b, a, render::MAX_TRIANGLES) },
-        "gpu" => { let (b, a) = gpu_backend(&backend_arg, shadow_map_eff, shadow_px_eff, fmt.w, fmt.h)?; (b, a, budget.max_triangles) },
+        "cpu" => {
+            let (b, a) = cpu_backend(count);
+            (b, a, render::MAX_TRIANGLES)
+        }
+        "gpu" => {
+            let (b, a) = gpu_backend(&backend_arg, shadow_map_eff, shadow_px_eff, fmt.w, fmt.h)?;
+            (b, a, budget.max_triangles)
+        }
         "auto" if software_adapter => {
             eprintln!("Note: software adapter detected; using the CPU rasteriser.");
-            let (b, a) = cpu_backend(count); (b, a, render::MAX_TRIANGLES)
-        },
+            let (b, a) = cpu_backend(count);
+            (b, a, render::MAX_TRIANGLES)
+        }
         "auto" => match gpu_backend(&backend_arg, shadow_map_eff, shadow_px_eff, fmt.w, fmt.h) {
             Ok((b, a)) => (b, a, budget.max_triangles),
-            Err(e) => { eprintln!("GPU unavailable: {e}\nRetrying on the CPU."); let (b, a) = cpu_backend(count); (b, a, render::MAX_TRIANGLES) }
+            Err(e) => {
+                eprintln!("GPU unavailable: {e}\nRetrying on the CPU.");
+                let (b, a) = cpu_backend(count);
+                (b, a, render::MAX_TRIANGLES)
+            }
         },
         r => return Err(format!("Unknown renderer '{r}' (auto, gpu, cpu)")),
     };
@@ -1191,10 +1702,22 @@ fn run() -> Result<(), String> {
         Backend::Gpu(_) => Some(budget),
     };
     build_assets(false, asset_budget)?;
-    let kind = if matches!(backend, Backend::Cpu(_)) { "cpu" } else { "gpu" };
-    let shadow_kind = if shadow_map_eff && kind == "gpu" { "map" } else { "plane" };
-    if shadow_map && kind == "cpu" { eprintln!("Shadow map needs the GPU renderer; using planar shadows on the CPU."); }
-    eprintln!("Renderer: {kind} / {adapter}; encoder: {codec}; shadows: {shadow_kind}; triangle cap {active_max}");
+    let kind = if matches!(backend, Backend::Cpu(_)) {
+        "cpu"
+    } else {
+        "gpu"
+    };
+    let shadow_kind = if shadow_map_eff && kind == "gpu" {
+        "map"
+    } else {
+        "plane"
+    };
+    if shadow_map && kind == "cpu" {
+        eprintln!("Shadow map needs the GPU renderer; using planar shadows on the CPU.");
+    }
+    eprintln!(
+        "Renderer: {kind} / {adapter}; encoder: {codec}; shadows: {shadow_kind}; triangle cap {active_max}"
+    );
 
     let preset_name = preset.clone().unwrap_or_else(|| "guide".to_string());
     let size_arg = format!("{}x{}", fmt.w, fmt.h);
@@ -1204,18 +1727,34 @@ fn run() -> Result<(), String> {
         out.unwrap_or_else(|| format!("renders/{name}/{name}-{preset_name}.mp4"))
     };
     let render_out = if pack {
-        Path::new(&out).with_extension("mp4").to_string_lossy().to_string()
-    } else { out.clone() };
+        Path::new(&out)
+            .with_extension("mp4")
+            .to_string_lossy()
+            .to_string()
+    } else {
+        out.clone()
+    };
     if let Some(dir) = Path::new(&render_out).parent() {
-        if !dir.as_os_str().is_empty() { fs::create_dir_all(dir).map_err(|e| e.to_string())?; }
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
     }
     let pack_data = if pack {
         let all_facts = shot_facts(film, &fmt)?;
         let end = first + count;
-        let facts: Vec<ShotFacts> = all_facts.into_iter().filter(|f| f.end_frame >= first && f.start_frame < end).collect();
+        let facts: Vec<ShotFacts> = all_facts
+            .into_iter()
+            .filter(|f| f.end_frame >= first && f.start_frame < end)
+            .collect();
         let seconds = count as f64 / film.fps as f64;
-        Some((facts_json(&name, film, &facts), prompt_text(&facts, film.fps), pack_readme(&name, seconds, facts.len(), fmt.w, fmt.h)))
-    } else { None };
+        Some((
+            facts_json(&name, film, &facts),
+            prompt_text(&facts, film.fps),
+            pack_readme(&name, seconds, facts.len(), fmt.w, fmt.h),
+        ))
+    } else {
+        None
+    };
 
     let t0 = std::time::Instant::now();
     // GPU frames come back as RGBA and go to ffmpeg untouched; the CPU rasteriser writes RGB24.
@@ -1227,19 +1766,41 @@ fn run() -> Result<(), String> {
         .arg(film.fps.to_string())
         .args(["-i", "-"]);
     match &audio {
-        Some(a) => { cmd.args(["-i", a.as_str()]); }
-        None => { cmd.arg("-an"); }
+        Some(a) => {
+            cmd.args(["-i", a.as_str()]);
+        }
+        None => {
+            cmd.arg("-an");
+        }
     }
     cmd.args(&post);
     if audio.is_some() {
         // apad + shortest: the video length decides, a shorter audio track is padded with silence.
-        cmd.args(["-map", "0:v:0", "-map", "1:a:0", "-c:a", "aac", "-b:a", "192k", "-af", "apad", "-shortest"]);
+        cmd.args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-af",
+            "apad",
+            "-shortest",
+        ]);
     }
-    cmd.args(["-movflags", "+faststart"]).arg(&render_out).stdin(Stdio::piped());
-    let mut ff = cmd.spawn().map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+    cmd.args(["-movflags", "+faststart"])
+        .arg(&render_out)
+        .stdin(Stdio::piped());
+    let mut ff = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
     let mut stdin = ff.stdin.take().ok_or("No ffmpeg stdin")?;
     let pipe = |stdin: &mut std::process::ChildStdin, buf: &[u8]| {
-        stdin.write_all(buf).map_err(|e| format!("Could not pipe frame to ffmpeg: {e}"))
+        stdin
+            .write_all(buf)
+            .map_err(|e| format!("Could not pipe frame to ffmpeg: {e}"))
     };
 
     match &mut backend {
@@ -1247,12 +1808,16 @@ fn run() -> Result<(), String> {
         Backend::Gpu(g) => {
             // Producer thread builds scenes while the GPU renders and ffmpeg encodes.
             thread::scope(|sc| -> Result<(), String> {
-                let (tx, rx) = std::sync::mpsc::sync_channel::<Result<(render::Cam, Vec<scene::Face>), String>>(budget.queue_depth());
+                let (tx, rx) = std::sync::mpsc::sync_channel::<
+                    Result<(render::Cam, Vec<scene::Face>), String>,
+                >(budget.queue_depth());
                 sc.spawn(move || {
                     for k in 0..count {
                         let r = render::sample(film, first + k, layer, clean, &fmt, active_max);
                         let stop = r.is_err();
-                        if tx.send(r).is_err() || stop { break; }
+                        if tx.send(r).is_err() || stop {
+                            break;
+                        }
                     }
                 });
                 let mut scratch: Vec<u8> = Vec::new();
@@ -1267,14 +1832,18 @@ fn run() -> Result<(), String> {
                             let local = segment_local_frame(frame_no, &starts);
                             apply_blurmove(&mut scratch, fmt.w, fmt.h, 4, local.is_multiple_of(4));
                         }
-                        if safe_zones { safe_overlay(&mut scratch, fmt.w, fmt.h, 4); }
+                        if safe_zones {
+                            safe_overlay(&mut scratch, fmt.w, fmt.h, 4);
+                        }
                         pipe(&mut stdin, &scratch)
                     } else {
                         pipe(&mut stdin, d)
                     }
                 };
                 for _ in 0..count {
-                    let (cam, faces) = rx.recv().map_err(|_| "Scene sampler stopped".to_string())??;
+                    let (cam, faces) = rx
+                        .recv()
+                        .map_err(|_| "Scene sampler stopped".to_string())??;
                     g.render(&cam, &faces, &mut sink)?;
                 }
                 g.finish(&mut sink)
@@ -1286,24 +1855,37 @@ fn run() -> Result<(), String> {
             while i < count {
                 let n = workers.min((count - i) as usize);
                 let results: Vec<Result<(), String>> = thread::scope(|sc| {
-                    let handles: Vec<_> = rasters.iter_mut().take(n).enumerate().map(|(k, r)| {
-                        let f = first + i + k as u32;
-                        sc.spawn(move || -> Result<(), String> {
-                            let (cam, faces) = render::sample(film, f, layer, clean, &fmt, active_max)?;
-                            r.frame(&cam, &faces);
-                            Ok(())
+                    let handles: Vec<_> = rasters
+                        .iter_mut()
+                        .take(n)
+                        .enumerate()
+                        .map(|(k, r)| {
+                            let f = first + i + k as u32;
+                            sc.spawn(move || -> Result<(), String> {
+                                let (cam, faces) =
+                                    render::sample(film, f, layer, clean, &fmt, active_max)?;
+                                r.frame(&cam, &faces);
+                                Ok(())
+                            })
                         })
-                    }).collect();
-                    handles.into_iter().map(|h| h.join().unwrap_or_else(|_| Err("worker panicked".into()))).collect()
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|_| Err("worker panicked".into())))
+                        .collect()
                 });
-                for r in results { r?; }
+                for r in results {
+                    r?;
+                }
                 let base = first + i;
                 for (k, r) in rasters.iter_mut().take(n).enumerate() {
                     if ref_pass {
                         let local = segment_local_frame(base + k as u32, &starts);
                         apply_blurmove(&mut r.rgb, fmt.w, fmt.h, 3, local.is_multiple_of(4));
                     }
-                    if safe_zones { safe_overlay(&mut r.rgb, fmt.w, fmt.h, 3); }
+                    if safe_zones {
+                        safe_overlay(&mut r.rgb, fmt.w, fmt.h, 3);
+                    }
                     pipe(&mut stdin, &r.rgb)?;
                 }
                 i += n as u32;
@@ -1312,10 +1894,15 @@ fn run() -> Result<(), String> {
     }
     drop(stdin);
     let status = ff.wait().map_err(|e| e.to_string())?;
-    if !status.success() { return Err("ffmpeg failed".into()); }
-    if stills { extract_stills(film, &fmt, &render_out, first, count)?; }
+    if !status.success() {
+        return Err("ffmpeg failed".into());
+    }
+    if stills {
+        extract_stills(film, &fmt, &render_out, first, count)?;
+    }
     if pack {
-        let (facts_s, prompt_s, readme_s) = pack_data.ok_or_else(|| "internal error: pack data missing".to_string())?;
+        let (facts_s, prompt_s, readme_s) =
+            pack_data.ok_or_else(|| "internal error: pack data missing".to_string())?;
         let video = fs::read(&render_out).map_err(|e| e.to_string())?;
         let entries = vec![
             ("reference.mp4".to_string(), video),
@@ -1330,10 +1917,16 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let secs = t0.elapsed().as_secs_f64();
-    let tier_label = if kind == "gpu" { budget.label().to_string() } else { "cpu".to_string() };
+    let tier_label = if kind == "gpu" {
+        budget.label().to_string()
+    } else {
+        "cpu".to_string()
+    };
     let json = format!(
         "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"export_seconds\": {secs:.3}\n}}\n",
-        film.fps, adapter.replace('"', "'"), tier_label
+        film.fps,
+        adapter.replace('"', "'"),
+        tier_label
     );
     let _ = fs::write(Path::new(&out).with_extension("json"), json);
     println!("{out}  ({count} frames, {secs:.2}s, {kind})");
@@ -1359,7 +1952,10 @@ mod tests {
     #[test]
     fn decimate_append_reassigns_plain_final_name() {
         let s = append_decimate("flange = box(1, 1, 1)\nflange\n", 0.5).unwrap();
-        assert!(s.ends_with("flange = flange | decimate(ratio=0.5)\n"), "{s}");
+        assert!(
+            s.ends_with("flange = flange | decimate(ratio=0.5)\n"),
+            "{s}"
+        );
     }
 
     #[test]
@@ -1372,10 +1968,21 @@ mod tests {
 
     #[test]
     fn shot_range_honours_frames_inside_the_shot() {
-        let film = film::Film { fps: 24, shots: vec![
-            film::Shot { name: "a", length: 48, stage: nop_stage },
-            film::Shot { name: "b", length: 48, stage: nop_stage },
-        ] };
+        let film = film::Film {
+            fps: 24,
+            shots: vec![
+                film::Shot {
+                    name: "a",
+                    length: 48,
+                    stage: nop_stage,
+                },
+                film::Shot {
+                    name: "b",
+                    length: 48,
+                    stage: nop_stage,
+                },
+            ],
+        };
         assert_eq!(range_for_shot(&film, 2, Some(12), None), Ok((48, 12)));
         assert_eq!(range_for_shot(&film, 2, None, None), Ok((48, 48)));
         assert_eq!(range_for_shot(&film, 1, Some(48), None), Ok((0, 48)));
@@ -1390,7 +1997,12 @@ mod tests {
     fn sculta_beside_uses_exe_folder() {
         let p = sculta_beside(Path::new("/opt/guide/er0s-motion-guide"));
         assert_eq!(p.parent(), Some(Path::new("/opt/guide")));
-        assert!(p.file_name().unwrap().to_string_lossy().starts_with("sculta"));
+        assert!(
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("sculta")
+        );
     }
 
     #[test]
@@ -1404,7 +2016,10 @@ mod tests {
         let zip = stored_zip(&[("a.txt".to_string(), b"hello".to_vec())]);
         assert_eq!(&zip[0..4], &[0x50, 0x4B, 0x03, 0x04]);
         assert!(zip.windows(4).any(|w| w == [0x50, 0x4B, 0x01, 0x02]));
-        assert_eq!(&zip[zip.len() - 22..zip.len() - 18], &[0x50, 0x4B, 0x05, 0x06]);
+        assert_eq!(
+            &zip[zip.len() - 22..zip.len() - 18],
+            &[0x50, 0x4B, 0x05, 0x06]
+        );
         assert!(zip.windows(5).any(|w| w == b"a.txt"));
         assert!(zip.windows(5).any(|w| w == b"hello"));
     }
@@ -1441,7 +2056,12 @@ mod tests {
                 buf[i + 3] = 77;
             }
         }
-        let distinct = |b: &[u8]| b.chunks_exact(4).map(|p| [p[0], p[1], p[2]]).collect::<std::collections::HashSet<_>>().len();
+        let distinct = |b: &[u8]| {
+            b.chunks_exact(4)
+                .map(|p| [p[0], p[1], p[2]])
+                .collect::<std::collections::HashSet<_>>()
+                .len()
+        };
         let before = distinct(&buf);
         apply_blurmove(&mut buf, w, h, 4, true);
         assert!(distinct(&buf) < before, "mosaic should collapse colours");
@@ -1465,7 +2085,11 @@ mod tests {
         assert_eq!(facts.len(), 2);
         assert_eq!(facts[0].title, "Wide");
         assert_eq!(facts[1].start_frame, 48);
-        assert!((facts[0].focal_mm - 34.0).abs() < 0.01, "{}", facts[0].focal_mm);
+        assert!(
+            (facts[0].focal_mm - 34.0).abs() < 0.01,
+            "{}",
+            facts[0].focal_mm
+        );
         let json = facts_json("starter", &film, &facts);
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["fps"], 24);
@@ -1480,7 +2104,12 @@ mod tests {
         let clips = ov["tracks"]["children"][0]["children"].as_array().unwrap();
         assert_eq!(clips.len(), 2);
         assert_eq!(clips[0]["name"], "Wide");
-        assert_eq!(clips[0]["metadata"]["er0s-motion-guide"]["lens"]["vertical_aperture_mm"].as_f64().unwrap(), 20.25);
+        assert_eq!(
+            clips[0]["metadata"]["er0s-motion-guide"]["lens"]["vertical_aperture_mm"]
+                .as_f64()
+                .unwrap(),
+            20.25
+        );
     }
 
     #[test]
