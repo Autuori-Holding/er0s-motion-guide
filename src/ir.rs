@@ -283,6 +283,7 @@ pub struct ReproMetrics {
     pub subject_norm_max: f64,
     pub label_matches: usize,
     pub label_total: usize,
+    pub ssim: f64,
 }
 
 pub fn repro_metrics(source: &IrDoc, render: &crate::IngestReport) -> ReproMetrics {
@@ -361,6 +362,7 @@ pub fn repro_metrics(source: &IrDoc, render: &crate::IngestReport) -> ReproMetri
         subject_norm_max: if subj_seen { subj_max } else { 0.0 },
         label_matches,
         label_total: pairs,
+        ssim: 0.0,
     }
 }
 
@@ -369,6 +371,7 @@ pub fn diff_score(m: &ReproMetrics) -> f64 {
         + m.palette_dist * 200.0
         + m.subject_norm_max * 100.0
         + (m.label_total - m.label_matches) as f64 * 5.0
+        + (1.0 - m.ssim.clamp(0.0, 1.0)) * 400.0
 }
 
 pub fn within_thresholds(m: &ReproMetrics) -> bool {
@@ -440,6 +443,7 @@ mod tests {
             subject_norm_max: 0.03,
             label_matches: 2,
             label_total: 3,
+            ssim: 0.9,
         };
         assert!(within_thresholds(&m));
         assert!(

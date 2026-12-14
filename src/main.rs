@@ -1957,6 +1957,7 @@ struct ShotAnalysis {
     residual: f64,
     luma: f64,
     subjects: Vec<SubjectEst>,
+    qa: Vec<String>,
 }
 
 struct IngestReport {
@@ -2245,6 +2246,7 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
         }
     }
     bounds.push(dur);
+    let black_ranges = detect_black_ranges(path);
     let mut shots = Vec::new();
     for i in 0..bounds.len().saturating_sub(1) {
         let (s, e) = (bounds[i], bounds[i + 1]);
@@ -2277,6 +2279,14 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
                 conf: b.conf,
             })
             .collect();
+        let mut qa: Vec<String> = Vec::new();
+        let black_overlap: f64 = black_ranges
+            .iter()
+            .map(|&(bs, be)| (e.min(be) - s.max(bs)).max(0.0))
+            .sum();
+        if e > s && black_overlap > 0.5 * (e - s) {
+            qa.push("black-segment".to_string());
+        }
         shots.push(ShotAnalysis {
             index: i + 1,
             start_s: s,
@@ -2289,6 +2299,7 @@ fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
             residual: resid,
             luma,
             subjects,
+            qa,
         });
     }
     if shots.is_empty() {
@@ -2321,6 +2332,7 @@ fn report_json(source: &str, r: &IngestReport, template: &str, ir_path: &str) ->
                 "tilt_px_s": round2(s.tilt_px_s),
                 "residual": round2(s.residual),
                 "luma": round2(s.luma),
+                "qa": s.qa,
                 "subjects": s.subjects.iter().map(|b| serde_json::json!({"centre": b.centre, "size": b.size, "depth_m": round2(b.depth_m), "conf": round2(b.conf)})).collect::<Vec<_>>(),
             })
         })
@@ -2577,7 +2589,11 @@ fn reproduce_video(
             return Err(format!("round {round} render failed: {tail}"));
         }
         let rendered = analyze_video(&mp4.to_string_lossy(), threshold)?;
-        let metrics = ir::repro_metrics(&doc, &rendered);
+        let mut metrics = ir::repro_metrics(&doc, &rendered);
+        match compute_ssim(video, &mp4.to_string_lossy(), report.width, report.height) {
+            Some(v) => metrics.ssim = v,
+            None => eprintln!("Note: SSIM unavailable for round {round}; scoring with 0."),
+        }
         let score = ir::diff_score(&metrics);
         round_records.push(serde_json::json!({
             "round": round,
@@ -2587,6 +2603,7 @@ fn reproduce_video(
             "subject_norm_max": round2(metrics.subject_norm_max),
             "label_matches": metrics.label_matches,
             "label_total": metrics.label_total,
+            "ssim": round2(metrics.ssim),
             "mp4": mp4.display().to_string(),
         }));
         if ir::within_thresholds(&metrics) {
@@ -2620,6 +2637,66 @@ fn reproduce_video(
     );
     fs::write(out_dir.join("reproduce-report.json"), &text).map_err(|e| e.to_string())?;
     Ok(text)
+}
+
+fn parse_ssim(text: &str) -> Option<f64> {
+    let i = text.rfind("All:")?;
+    text[i + 4..].split_whitespace().next()?.parse::<f64>().ok()
+}
+
+fn parse_blackdetect(text: &str) -> Vec<(f64, f64)> {
+    text.lines()
+        .filter_map(|l| {
+            let s = l.find("black_start:")?;
+            let e = l.find("black_end:")?;
+            let sv: f64 = l[s + 12..].split_whitespace().next()?.parse().ok()?;
+            let ev: f64 = l[e + 10..].split_whitespace().next()?.parse().ok()?;
+            Some((sv, ev))
+        })
+        .collect()
+}
+
+fn detect_black_ranges(path: &str) -> Vec<(f64, f64)> {
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "info",
+            "-i",
+            path,
+            "-vf",
+            "blackdetect=d=0.5:pix_th=0.10",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output();
+    match out {
+        Ok(o) => parse_blackdetect(&String::from_utf8_lossy(&o.stderr)),
+        Err(_) => Vec::new(),
+    }
+}
+
+fn compute_ssim(source: &str, render: &str, w: u32, h: u32) -> Option<f64> {
+    let filt = format!("[0:v]scale={w}:{h}[a];[1:v]scale={w}:{h}[b];[a][b]ssim");
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "info",
+            "-i",
+            source,
+            "-i",
+            render,
+            "-filter_complex",
+            &filt,
+            "-f",
+            "null",
+            "-",
+        ])
+        .output()
+        .ok()?;
+    parse_ssim(&String::from_utf8_lossy(&out.stderr))
 }
 
 /// Frame range for `--shot N` with an optional `--frames` limit inside the shot.
@@ -2679,6 +2756,7 @@ fn run() -> Result<(), String> {
     let mut otio_path: Option<String> = None;
     let mut style: Option<String> = None;
     let mut subtitles: Option<String> = None;
+    let mut lut_path: Option<String> = None;
     let mut reproduce_path: Option<String> = None;
     let mut from_ir_path: Option<String> = None;
     let mut reproduce_rounds: u32 = 3;
@@ -2723,6 +2801,7 @@ fn run() -> Result<(), String> {
             "--grade" => grade = true,
             "--style" => style = Some(val("--style")?),
             "--subtitles" => subtitles = Some(val("--subtitles")?),
+            "--lut" => lut_path = Some(val("--lut")?),
             "--shadow-res" => shadow_res = val("--shadow-res")?,
             "--vram-gb" => {
                 let v: f64 = val("--vram-gb")?.parse().map_err(|_| "Bad --vram-gb")?;
@@ -3078,6 +3157,12 @@ fn run() -> Result<(), String> {
             vf_parts.push(vf.to_string());
         }
     }
+    if let Some(lut) = &lut_path {
+        if !Path::new(lut).is_file() {
+            return Err(format!("LUT file not found: {lut}"));
+        }
+        vf_parts.push(format!("lut3d='{}'", escape_subtitles_path(lut)));
+    }
     if let Some(sub) = &subtitles {
         if !Path::new(sub).is_file() {
             return Err(format!("Subtitles file not found: {sub}"));
@@ -3120,7 +3205,9 @@ fn run() -> Result<(), String> {
         // Photographic grade and/or burned subtitles in ffmpeg; the Vulkan path owns its -vf (format/hwupload).
         post.splice(0..0, ["-vf".to_string(), vf_parts.join(",")]);
     } else if !vf_parts.is_empty() {
-        eprintln!("Note: --grade/--style/--subtitles filters are skipped with the Vulkan encoder.");
+        eprintln!(
+            "Note: --grade/--style/--lut/--subtitles filters are skipped with the Vulkan encoder."
+        );
     }
     if social && codec != "h264_vulkan" {
         // Cap the bitrate for upload limits while keeping constant quality below the cap.
@@ -3446,13 +3533,14 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let secs = t0.elapsed().as_secs_f64();
+    let lut_is_set = lut_path.is_some();
     let tier_label = if kind == "gpu" {
         budget.label().to_string()
     } else {
         "cpu".to_string()
     };
     let json = format!(
-        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"score\": {score_flag},\n  \"style\": \"{}\",\n  \"export_seconds\": {secs:.3}\n}}\n",
+        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"score\": {score_flag},\n  \"lut\": {lut_is_set},\n  \"style\": \"{}\",\n  \"export_seconds\": {secs:.3}\n}}\n",
         film.fps,
         adapter.replace('"', "'"),
         tier_label,
@@ -3719,6 +3807,19 @@ mod tests {
         let svg = build_svg_map(&film, &render::Format::LANDSCAPE).unwrap();
         assert!(svg.contains("<svg"));
         assert_eq!(svg.matches("<polyline").count(), 2);
+    }
+
+    #[test]
+    fn ssim_line_parses() {
+        let text = "[Parsed_ssim_0 @ 0x123] SSIM Y:0.9 U:0.8 V:0.85 All:0.876543 (31.2)";
+        assert_eq!(parse_ssim(text), Some(0.876543));
+        assert_eq!(parse_ssim("no score here"), None);
+    }
+
+    #[test]
+    fn blackdetect_lines_parse() {
+        let text = "black_start:1.500000 black_end:2.750000 black_duration:1.250000\nblack_start:5.000000 black_end:5.500000 black_duration:0.500000\n";
+        assert_eq!(parse_blackdetect(text), vec![(1.5, 2.75), (5.0, 5.5)]);
     }
 
     #[test]

@@ -29,18 +29,18 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             let e = smooth(0.0, 1.0, t.u);
             s.camera(v(0.000, 2.800, 9.000).lerp(v(0.000, 2.800, 9.000), e), v(-3.500, 1.000, 0.000).lerp(v(3.500, 1.000, 0.000), e), 35.000);
             s.group = LEAD;
-            s.cuboid(Frame::default(), v(-1.119, 1.114, 3.529), v(3.316, 2.227, 1.604), PALETTE[0 % PALETTE.len()]);
-            s.cuboid(Frame::default(), v(-1.119, 3.125, 3.529), v(2.139, 0.934, 1.284), 0xd9a066);
-            s.cuboid(Frame::default(), v(6.690, 0.611, -4.081), v(1.004, 1.222, 0.486), PALETTE[1 % PALETTE.len()]);
-            s.cuboid(Frame::default(), v(6.690, 1.715, -4.081), v(0.648, 0.512, 0.389), 0xd9a066);
-            s.cuboid(Frame::default(), v(3.343, 0.266, 1.441), v(0.399, 0.532, 0.250), PALETTE[2 % PALETTE.len()]);
-            s.cuboid(Frame::default(), v(3.343, 0.746, 1.441), v(0.257, 0.223, 0.220), 0xd9a066);
+            s.cuboid(Frame::default(), v(-1.176, 1.114, 3.529), v(3.316, 2.227, 1.604), PALETTE[0 % PALETTE.len()]);
+            s.cuboid(Frame::default(), v(-1.176, 3.125, 3.529), v(2.139, 0.934, 1.284), 0xd9a066);
+            s.cuboid(Frame::default(), v(6.689, 0.611, -4.081), v(1.004, 1.222, 0.486), PALETTE[1 % PALETTE.len()]);
+            s.cuboid(Frame::default(), v(6.689, 1.715, -4.081), v(0.648, 0.512, 0.389), 0xd9a066);
+            s.cuboid(Frame::default(), v(3.321, 0.266, 1.533), v(0.399, 0.532, 0.250), PALETTE[2 % PALETTE.len()]);
+            s.cuboid(Frame::default(), v(3.321, 0.746, 1.533), v(0.257, 0.223, 0.220), 0xd9a066);
             s.cuboid(Frame::default(), v(5.920, 0.276, -1.586), v(0.300, 0.553, 0.250), PALETTE[3 % PALETTE.len()]);
             s.cuboid(Frame::default(), v(5.920, 0.776, -1.586), v(0.220, 0.232, 0.220), 0xd9a066);
-            s.cuboid(Frame::default(), v(4.023, 0.255, -0.069), v(0.300, 0.510, 0.250), PALETTE[0 % PALETTE.len()]);
-            s.cuboid(Frame::default(), v(4.023, 0.716, -0.069), v(0.220, 0.214, 0.220), 0xd9a066);
-            s.cuboid(Frame::default(), v(-6.126, 0.173, 14.140), v(0.300, 0.346, 0.250), PALETTE[1 % PALETTE.len()]);
-            s.cuboid(Frame::default(), v(-6.126, 0.485, 14.140), v(0.220, 0.145, 0.220), 0xd9a066);
+            s.cuboid(Frame::default(), v(5.731, 0.255, 11.653), v(0.300, 0.510, 0.250), PALETTE[0 % PALETTE.len()]);
+            s.cuboid(Frame::default(), v(5.731, 0.716, 11.653), v(0.220, 0.214, 0.220), 0xd9a066);
+            s.cuboid(Frame::default(), v(-3.473, 0.173, 2.494), v(0.300, 0.346, 0.250), PALETTE[1 % PALETTE.len()]);
+            s.cuboid(Frame::default(), v(-3.473, 0.485, 2.494), v(0.220, 0.145, 0.220), 0xd9a066);
         }
         1 => {
             let e = smooth(0.0, 1.0, t.u);
