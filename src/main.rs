@@ -7,6 +7,8 @@ mod math;
 mod mesh;
 mod render;
 mod scene;
+mod score;
+mod shotqa;
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -813,11 +815,20 @@ struct ShotFacts {
     start_frame: u32,
     end_frame: u32, // inclusive
     focal_mm: f64,
+    focal_mm_end: f64,
     lens_word: String,
     camera_phrase: String,
     moving: bool,
     eye: [f64; 3],
+    camera_to: [f64; 3],
+    size_name: String,
+    view: String,
+    level: &'static str,
+    distance_m: f64,
+    subject_fill: f64,
+    subject_center: [f64; 3],
     groups: Vec<u32>,
+    qa: Vec<String>,
 }
 
 /// Per-shot facts read from the sampler itself: camera at the first and last
@@ -843,17 +854,65 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
         let mut groups: Vec<u32> = faces0.iter().map(|f| f.group).collect();
         groups.sort_unstable();
         groups.dedup();
+        // Subject box: LEAD faces when present, else the whole frame.
+        let has_lead = groups.contains(&scene::LEAD);
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for f in &faces0 {
+            if !has_lead || f.group == scene::LEAD {
+                for p in [f.a, f.b, f.c] {
+                    lo = [lo[0].min(p.x), lo[1].min(p.y), lo[2].min(p.z)];
+                    hi = [hi[0].max(p.x), hi[1].max(p.y), hi[2].max(p.z)];
+                }
+            }
+        }
+        if !lo[0].is_finite() {
+            lo = [0.0; 3];
+            hi = [0.0; 3];
+        }
+        let centre = [
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ];
+        let subj_h = (hi[1] - lo[1]).max(0.0);
+        let dist = cam0.dist.max(1e-6);
+        let fill = subj_h * cam0.focal / (dist * fmt.h as f64);
+        let azimuth =
+            (cam0.eye.x - centre[0]).atan2(cam0.eye.z - centre[2]) * 180.0 / std::f64::consts::PI;
+        let mut qa: Vec<String> = Vec::new();
+        if cam0.eye.y < 0.05 {
+            qa.push("camera-below-ground".to_string());
+        }
+        if cam0.forward.y < -0.94 {
+            qa.push("steep-down-angle".to_string());
+        }
+        if shotqa::occluded(cam0.eye, math::v(centre[0], centre[1], centre[2]), &faces0) {
+            qa.push("subject-occluded".to_string());
+        }
+        if faces0.len() > 4_000_000 {
+            qa.push("heavy-frame".to_string());
+        }
         out.push(ShotFacts {
             index: i + 1,
             title: shot.name.to_string(),
             start_frame: start,
             end_frame: end - 1,
             focal_mm,
+            focal_mm_end: cam1.focal * 36.0 / fmt.w.max(fmt.h) as f64,
             lens_word: lens_word(focal_mm).to_string(),
             camera_phrase,
             moving,
             eye: [cam0.eye.x, cam0.eye.y, cam0.eye.z],
+            camera_to: [cam1.eye.x, cam1.eye.y, cam1.eye.z],
+            size_name: shotqa::classify_size(fill).to_string(),
+            view: shotqa::classify_view(azimuth),
+            level: shotqa::classify_level(cam0.eye.y - centre[1]),
+            distance_m: dist,
+            subject_fill: fill,
+            subject_center: centre,
             groups,
+            qa,
         });
     }
     Ok(out)
@@ -863,7 +922,7 @@ fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
 
-fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts]) -> String {
+fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts], style: &str) -> String {
     use serde_json::json;
     let fps = film.fps as f64;
     let shots: Vec<serde_json::Value> = facts
@@ -881,7 +940,17 @@ fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts]) -> String
                 "camera": f.camera_phrase,
                 "moving": f.moving,
                 "eye": [f.eye[0], f.eye[1], f.eye[2]],
+                "camera_to": [f.camera_to[0], f.camera_to[1], f.camera_to[2]],
                 "groups": f.groups,
+                "size": f.size_name,
+                "view": f.view,
+                "level": f.level,
+                "distance_m": round2(f.distance_m),
+                "focus_m": round2(f.distance_m),
+                "subject_fill_pct": round2(f.subject_fill * 100.0),
+                "subject_center": [f.subject_center[0], f.subject_center[1], f.subject_center[2]],
+                "focal_mm_end": f.focal_mm_end.round(),
+                "qa": f.qa,
             })
         })
         .collect();
@@ -892,6 +961,7 @@ fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts]) -> String
         .collect();
     let v = json!({
         "film": film_name,
+        "style": style,
         "fps": film.fps,
         "duration_s": round2(film.total() as f64 / fps),
         "cuts_s": cuts,
@@ -933,21 +1003,27 @@ fn prompt_text(facts: &[ShotFacts], fps: u32, style: Option<&str>) -> String {
         .map(|(i, f)| {
             let head = if i == 0 {
                 format!(
-                    "Shot {} ({:.2}-{:.2} s), {}mm {}.",
+                    "Shot {} ({:.2}-{:.2} s), {}mm {}, {}, {}, {}.",
                     f.index,
                     f.start_frame as f64 / fps,
                     (f.end_frame + 1) as f64 / fps,
                     f.focal_mm.round() as i64,
-                    f.lens_word
+                    f.lens_word,
+                    f.size_name,
+                    f.view,
+                    f.level
                 )
             } else {
                 format!(
-                    "Cut to shot {} ({:.2}-{:.2} s), {}mm {}.",
+                    "Cut to shot {} ({:.2}-{:.2} s), {}mm {}, {}, {}, {}.",
                     f.index,
                     f.start_frame as f64 / fps,
                     (f.end_frame + 1) as f64 / fps,
                     f.focal_mm.round() as i64,
-                    f.lens_word
+                    f.lens_word,
+                    f.size_name,
+                    f.view,
+                    f.level
                 )
             };
             let mut phrase = if f.moving {
@@ -1135,7 +1211,7 @@ fn mcp_tools() -> serde_json::Value {
     json!({"tools": [
         {"name": "list_films", "description": "List film names registered in this build.", "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
         {"name": "describe_film", "description": "Scene facts as JSON: shots, cuts, camera, lens and groups per shot.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}}, "required": ["film"]}, "annotations": ro},
-        {"name": "render_prompt", "description": "Prompt text for a film, built only from facts the engine owns (times, lens, camera phrases).", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}}, "required": ["film"]}, "annotations": ro},
+        {"name": "render_prompt", "description": "Prompt text for a film, built only from facts the engine owns (times, lens, camera phrases). Optional style name.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "style": {"type": "string"}}, "required": ["film"]}, "annotations": ro},
         {"name": "check", "description": "Run the same environment check as --check (ffmpeg, encoders, GPU adapter, budget tier).", "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
         {"name": "build_assets", "description": "Rebuild assets/*.sculta into assets/*.obj. Optional vram_gb selects the decimation budget tier.", "inputSchema": {"type": "object", "properties": {"vram_gb": {"type": "number"}}}, "annotations": write},
         {"name": "render_film", "description": "Render a film by spawning this binary with CLI flags. Optional: renderer, pass, preset, vram_gb, start, frames, out.", "inputSchema": {"type": "object", "properties": {
@@ -1143,6 +1219,8 @@ fn mcp_tools() -> serde_json::Value {
             "preset": {"type": "string"}, "out": {"type": "string"},
             "vram_gb": {"type": "number"}, "start": {"type": "integer"}, "frames": {"type": "integer"},
         }, "required": ["film"]}, "annotations": render_ann},
+        {"name": "describe_shot", "description": "Film-vocabulary description of one shot: size, view, level, lens, distance, focus and QA flags.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}}, "required": ["film"]}, "annotations": ro},
+        {"name": "compare_films", "description": "Compare two films shot by shot (focal length, size, camera movement) as JSON with a diffs list.", "inputSchema": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}, "annotations": ro},
     ]})
 }
 
@@ -1184,7 +1262,7 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
                 .ok_or("describe_film needs film (string)")?;
             let film = find_film(all, fname)?;
             let facts = shot_facts(film, &render::Format::LANDSCAPE)?;
-            Ok(facts_json(fname, film, &facts))
+            Ok(facts_json(fname, film, &facts, "none"))
         }
         "render_prompt" => {
             let fname = args
@@ -1193,7 +1271,55 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
                 .ok_or("render_prompt needs film (string)")?;
             let film = find_film(all, fname)?;
             let facts = shot_facts(film, &render::Format::LANDSCAPE)?;
-            Ok(prompt_text(&facts, film.fps, None))
+            Ok(prompt_text(
+                &facts,
+                film.fps,
+                args.get("style").and_then(|v| v.as_str()),
+            ))
+        }
+        "describe_shot" => {
+            let fname = args
+                .get("film")
+                .and_then(|v| v.as_str())
+                .ok_or("describe_shot needs film (string)")?;
+            let film = find_film(all, fname)?;
+            let shot_idx = args.get("shot").and_then(|v| v.as_u64()).unwrap_or(1);
+            let facts = shot_facts(film, &render::Format::LANDSCAPE)?;
+            let f = facts
+                .iter()
+                .find(|f| f.index as u64 == shot_idx)
+                .ok_or_else(|| format!("Shot {shot_idx} out of range (1..={})", facts.len()))?;
+            Ok(format!(
+                "{} · {} · {} · {}MM\nsubject fills {:.0}% of frame height\ndistance {:.2} m · focus {:.2} m\ncamera: {}\nqa: {}",
+                f.size_name.to_uppercase(),
+                f.view.to_uppercase(),
+                f.level.to_uppercase(),
+                f.focal_mm.round() as i64,
+                f.subject_fill * 100.0,
+                f.distance_m,
+                f.distance_m,
+                f.camera_phrase,
+                if f.qa.is_empty() {
+                    "none".to_string()
+                } else {
+                    f.qa.join(", ")
+                }
+            ))
+        }
+        "compare_films" => {
+            let an = args
+                .get("a")
+                .and_then(|v| v.as_str())
+                .ok_or("compare_films needs a (string)")?;
+            let bn = args
+                .get("b")
+                .and_then(|v| v.as_str())
+                .ok_or("compare_films needs b (string)")?;
+            let fa = find_film(all, an)?;
+            let fb = find_film(all, bn)?;
+            let xa = shot_facts(fa, &render::Format::LANDSCAPE)?;
+            let xb = shot_facts(fb, &render::Format::LANDSCAPE)?;
+            Ok(compare_json(an, fa, &xa, bn, fb, &xb))
         }
         "check" => spawn_self_text(&["--check".to_string()]),
         "build_assets" => {
@@ -1323,6 +1449,389 @@ fn escape_subtitles_path(p: &str) -> String {
         .replace('\'', "\\'")
 }
 
+fn compare_facts(a: &[ShotFacts], b: &[ShotFacts]) -> Vec<String> {
+    let mut diffs = Vec::new();
+    if a.len() != b.len() {
+        diffs.push(format!("shot count {} vs {}", a.len(), b.len()));
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if (x.focal_mm - y.focal_mm).abs() > 0.5 {
+            diffs.push(format!(
+                "shot {}: focal_mm {} vs {}",
+                x.index,
+                x.focal_mm.round() as i64,
+                y.focal_mm.round() as i64
+            ));
+        }
+        if x.size_name != y.size_name {
+            diffs.push(format!(
+                "shot {}: size {} vs {}",
+                x.index, x.size_name, y.size_name
+            ));
+        }
+        if x.moving != y.moving {
+            diffs.push(format!(
+                "shot {}: camera moving {} vs {}",
+                x.index, x.moving, y.moving
+            ));
+        }
+    }
+    diffs
+}
+
+fn compare_json(
+    an: &str,
+    fa: &film::Film,
+    xa: &[ShotFacts],
+    bn: &str,
+    fb: &film::Film,
+    xb: &[ShotFacts],
+) -> String {
+    let va: serde_json::Value = serde_json::from_str(&facts_json(an, fa, xa, "none"))
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let vb: serde_json::Value = serde_json::from_str(&facts_json(bn, fb, xb, "none"))
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let v = serde_json::json!({"a": va, "b": vb, "diffs": compare_facts(xa, xb)});
+    serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
+}
+
+/// One-frame test encode per codec, used by `--check` so failures name a reason.
+fn probe_encode(codec: &str) -> String {
+    let plan_name = match codec {
+        "libx264" => "x264",
+        "h264_nvenc" => "nvenc",
+        "h264_vulkan" => "vulkan",
+        other => other,
+    };
+    let opts = EncoderOpts {
+        encoder: plan_name.to_string(),
+        x264_preset: "veryfast".to_string(),
+        crf: "18".to_string(),
+        nv_preset: "p7".to_string(),
+        nv_cq: "18".to_string(),
+        nv_tune: "hq".to_string(),
+        vk_qp: "20".to_string(),
+    };
+    let (_codec, pre, post) = match encoder_plan(&opts) {
+        Ok(p) => p,
+        Err(e) => return format!("plan failed: {e}"),
+    };
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=c=black:s=320x180:d=0.5:r=25",
+        ])
+        .args(&pre)
+        .args(&post)
+        .args(["-f", "null", "-"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => "ok".to_string(),
+        Ok(o) => {
+            let err = String::from_utf8_lossy(&o.stderr);
+            err.lines()
+                .last()
+                .unwrap_or("failed")
+                .trim()
+                .chars()
+                .take(140)
+                .collect()
+        }
+        Err(e) => format!("spawn failed: {e}"),
+    }
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Top-down SVG map: camera paths per shot over the plaza grid.
+fn build_svg_map(film: &film::Film, fmt: &render::Format) -> Result<String, String> {
+    let facts = shot_facts(film, fmt)?;
+    let (hx, hz) = (20.0f64, 16.0f64);
+    let (sw, sh, m) = (880.0f64, 720.0f64, 40.0f64);
+    let px = |x: f64| m + (x + hx) / (2.0 * hx) * (sw - 2.0 * m);
+    let pz = |z: f64| m + (z + hz) / (2.0 * hz) * (sh - 2.0 * m);
+    let mut s = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{sw}\" height=\"{sh}\" viewBox=\"0 0 {sw} {sh}\">\n"
+    );
+    s += "<rect width=\"100%\" height=\"100%\" fill=\"#20242a\"/>\n";
+    let mut gx = -16.0;
+    while gx <= 16.0 {
+        s += &format!(
+            "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#39414d\" stroke-width=\"1\"/>\n",
+            px(gx),
+            pz(-hz),
+            px(gx),
+            pz(hz)
+        );
+        gx += 4.0;
+    }
+    let mut gz = -12.0;
+    while gz <= 12.0 {
+        s += &format!(
+            "<line x1=\"{:.1}\" y1=\"{:.1}\" x2=\"{:.1}\" y2=\"{:.1}\" stroke=\"#39414d\" stroke-width=\"1\"/>\n",
+            px(-hx),
+            pz(gz),
+            px(hx),
+            pz(gz)
+        );
+        gz += 4.0;
+    }
+    s += &format!(
+        "<ellipse cx=\"{:.1}\" cy=\"{:.1}\" rx=\"{:.1}\" ry=\"{:.1}\" fill=\"none\" stroke=\"#8a93a3\" stroke-width=\"2\"/>\n",
+        px(0.0),
+        pz(0.0),
+        (px(3.4) - px(0.0)).abs(),
+        (pz(3.4) - pz(0.0)).abs()
+    );
+    let palette = ["#e75a27", "#2ea6a0", "#f2b33d", "#7ac74f", "#c74b9e"];
+    let starts = shot_starts(film);
+    for (i, shot) in film.shots.iter().enumerate() {
+        let col = palette[i % palette.len()];
+        let mut pts = String::new();
+        for k in 0..5 {
+            let fr = starts[i] + (shot.length.saturating_sub(1) * k / 4);
+            let (cam, _) = render::sample(film, fr, 0, false, fmt, render::MAX_TRIANGLES)?;
+            pts += &format!("{:.1},{:.1} ", px(cam.eye.x), pz(cam.eye.z));
+        }
+        s += &format!(
+            "<polyline points=\"{}\" fill=\"none\" stroke=\"{}\" stroke-width=\"3\"/>\n",
+            pts.trim(),
+            col
+        );
+        let f = &facts[i];
+        s += &format!(
+            "<rect x=\"{:.1}\" y=\"{:.1}\" width=\"10\" height=\"10\" fill=\"{}\" stroke=\"#f5f2ea\" stroke-width=\"1.5\"/>\n",
+            px(f.subject_center[0]) - 5.0,
+            pz(f.subject_center[2]) - 5.0,
+            col
+        );
+        s += &format!(
+            "<text x=\"{:.1}\" y=\"{:.1}\" fill=\"#f5f2ea\" font-family=\"monospace\" font-size=\"15\">{}. {}</text>\n",
+            px(f.eye[0]) + 8.0,
+            pz(f.eye[2]) - 8.0,
+            i + 1,
+            xml_escape(&f.title)
+        );
+    }
+    s += "</svg>\n";
+    Ok(s)
+}
+
+fn slugify(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = true;
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            last_dash = false;
+        } else if !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+    }
+    let out = out.trim_end_matches('-').to_string();
+    if out.is_empty() {
+        "shot".to_string()
+    } else {
+        out
+    }
+}
+
+/// Per-shot reference packs: first/last PNG, camera.json, prompt.txt, README.txt and a stored zip.
+fn extract_shot_packs(
+    film: &film::Film,
+    fmt: &render::Format,
+    movie: &str,
+    first: u32,
+    count: u32,
+    style: Option<&str>,
+) -> Result<(), String> {
+    let starts = shot_starts(film);
+    let base = Path::new(movie)
+        .parent()
+        .map(|p| p.join("shot-packs"))
+        .unwrap_or_else(|| PathBuf::from("shot-packs"));
+    fs::create_dir_all(&base).map_err(|e| e.to_string())?;
+    let range_end = first + count;
+    let facts = shot_facts(film, fmt)?;
+    for (i, shot) in film.shots.iter().enumerate() {
+        let s0 = starts[i];
+        let s1 = s0 + shot.length;
+        if s1 <= first || s0 >= range_end {
+            continue;
+        }
+        let lo = s0.max(first);
+        let hi = (s1 - 1).min(range_end - 1);
+        let slug = slugify(shot.name);
+        let dir = base.join(format!("shot-{}-{slug}", i + 1));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        for (label, frame) in [("first", lo), ("last", hi)] {
+            let rel = frame - first;
+            let filt = format!("select='eq(n\\,{rel})'");
+            let file = dir.join(format!("{label}.png"));
+            let st = Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-v",
+                    "error",
+                    "-i",
+                    movie,
+                    "-vf",
+                    &filt,
+                    "-frames:v",
+                    "1",
+                    "-fps_mode",
+                    "vfr",
+                ])
+                .arg(&file)
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !st.success() {
+                return Err(format!(
+                    "shot-pack still extraction failed at frame {frame}"
+                ));
+            }
+        }
+        let f = &facts[i];
+        let cj = format!(
+            "{{\n  \"shot\": {},\n  \"title\": \"{}\",\n  \"frame\": {},\n  \"fps\": {},\n  \"eye\": [{:.3}, {:.3}, {:.3}],\n  \"focal_mm\": {:.2},\n  \"size\": \"{}\",\n  \"view\": \"{}\",\n  \"level\": \"{}\"\n}}\n",
+            f.index,
+            json_escape(&f.title),
+            lo,
+            film.fps,
+            f.eye[0],
+            f.eye[1],
+            f.eye[2],
+            f.focal_mm,
+            json_escape(&f.size_name),
+            json_escape(&f.view),
+            f.level
+        );
+        fs::write(dir.join("camera.json"), cj).map_err(|e| e.to_string())?;
+        fs::write(
+            dir.join("prompt.txt"),
+            format!(
+                "{}\n",
+                prompt_text(std::slice::from_ref(f), film.fps, style)
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+        let rd = format!(
+            "Shot pack {}-{slug}: first.png opens the shot, last.png ends it.\ncamera.json holds pose, lens and framing vocabulary.\nprompt.txt describes this single shot.\n",
+            i + 1
+        );
+        fs::write(dir.join("README.txt"), rd).map_err(|e| e.to_string())?;
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for name in [
+            "first.png",
+            "last.png",
+            "camera.json",
+            "prompt.txt",
+            "README.txt",
+        ] {
+            let data = fs::read(dir.join(name)).map_err(|e| e.to_string())?;
+            entries.push((format!("{slug}/{name}"), data));
+        }
+        fs::write(
+            base.join(format!("shot-{}-{slug}.zip", i + 1)),
+            stored_zip(&entries),
+        )
+        .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Tile the per-shot first-frame stills into one contact-sheet PNG (640x360 cells, 3 columns).
+fn make_contact_sheet(
+    film: &film::Film,
+    movie: &str,
+    first: u32,
+    count: u32,
+) -> Result<(), String> {
+    let starts = shot_starts(film);
+    let dir = Path::new(movie)
+        .parent()
+        .map(|p| p.join("stills"))
+        .unwrap_or_else(|| PathBuf::from("stills"));
+    let range_end = first + count;
+    let mut pngs: Vec<PathBuf> = Vec::new();
+    for (i, shot) in film.shots.iter().enumerate() {
+        let s0 = starts[i];
+        let s1 = s0 + shot.length;
+        if s1 <= first || s0 >= range_end {
+            continue;
+        }
+        pngs.push(dir.join(format!("shot-{}-first.png", i + 1)));
+    }
+    if pngs.is_empty() {
+        return Err("contact sheet: no stills".into());
+    }
+    let cols = 3usize;
+    let rows = pngs.len().div_ceil(cols);
+    let total = rows * cols;
+    let mut args: Vec<String> = vec!["-y".into(), "-v".into(), "error".into()];
+    for p in &pngs {
+        args.push("-i".into());
+        args.push(p.to_string_lossy().to_string());
+    }
+    for _ in pngs.len()..total {
+        args.push("-f".into());
+        args.push("lavfi".into());
+        args.push("-i".into());
+        args.push("color=c=black:s=640x360".into());
+    }
+    let mut filt = String::new();
+    for i in 0..total {
+        filt += &format!("[{i}:v]scale=640:360[v{i}];");
+    }
+    if rows == 1 {
+        for i in 0..total {
+            filt += &format!("[v{i}]");
+        }
+        filt += &format!("hstack=inputs={total}[out]");
+    } else {
+        for r in 0..rows {
+            for c in 0..cols {
+                filt += &format!("[v{}]", r * cols + c);
+            }
+            filt += &format!("hstack=inputs={cols}[row{r}];");
+        }
+        for r in 0..rows {
+            filt += &format!("[row{r}]");
+        }
+        filt += &format!("vstack=inputs={rows}[out]");
+    }
+    let out_path = Path::new(movie)
+        .parent()
+        .map(|p| p.join("contact-sheet.png"))
+        .unwrap_or_else(|| PathBuf::from("contact-sheet.png"));
+    args.push("-filter_complex".into());
+    args.push(filt);
+    args.push("-map".into());
+    args.push("[out]".into());
+    args.push("-frames:v".into());
+    args.push("1".into());
+    args.push(out_path.to_string_lossy().to_string());
+    let st = Command::new("ffmpeg")
+        .args(&args)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err("contact sheet generation failed".into());
+    }
+    Ok(())
+}
+
 /// Frame range for `--shot N` with an optional `--frames` limit inside the shot.
 fn range_for_shot(
     film: &film::Film,
@@ -1380,6 +1889,10 @@ fn run() -> Result<(), String> {
     let mut otio_path: Option<String> = None;
     let mut style: Option<String> = None;
     let mut subtitles: Option<String> = None;
+    let mut compare: Option<String> = None;
+    let mut map_path: Option<String> = None;
+    let (mut burnin, mut score_flag, mut shot_packs, mut contact_sheet) =
+        (false, false, false, false);
     let (mut preset, mut size, mut scale) = (None::<String>, None::<String>, 1.0f64);
     let (mut fps_arg, mut safe_zones, mut audio, mut social) =
         (None::<u32>, false, None::<String>, false);
@@ -1427,6 +1940,12 @@ fn run() -> Result<(), String> {
             "--describe" => describe = true,
             "--prompt" => prompt_only = true,
             "--mcp" => mcp_mode = true,
+            "--compare" => compare = Some(val("--compare")?),
+            "--burnin" => burnin = true,
+            "--score" => score_flag = true,
+            "--shot-packs" => shot_packs = true,
+            "--contact-sheet" => contact_sheet = true,
+            "--map" => map_path = Some(val("--map")?),
             "--otio" => otio_path = Some(val("--otio")?),
             "--assets" => assets = true,
             "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
@@ -1496,6 +2015,11 @@ fn run() -> Result<(), String> {
                 b.initial_decimate()
             );
         }
+        for enc in ["libx264", "h264_nvenc", "h264_vulkan"] {
+            if encoder_listed(enc) {
+                println!("encode {enc}: {}", probe_encode(enc));
+            }
+        }
         match gpu_backend("auto", false, 2048, 64, 64) {
             Ok((_, name)) => println!("wgpu renderer: ok ({name})"),
             Err(e) => println!("wgpu renderer: unavailable ({e})"),
@@ -1509,6 +2033,12 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     let name = name.unwrap();
+    if burnin && shot.is_none() {
+        return Err("--burnin needs --shot N".into());
+    }
+    if score_flag && audio.is_some() {
+        return Err("--score cannot be combined with --audio".into());
+    }
     if pack && preset.as_deref() == Some("all") {
         return Err("--pack cannot be combined with --preset all".into());
     }
@@ -1591,6 +2121,16 @@ fn run() -> Result<(), String> {
     };
     let total = film.total();
     let starts = shot_starts(film);
+    if let Some(p) = &map_path {
+        let svg = build_svg_map(film, &fmt)?;
+        if let Some(dir) = Path::new(p).parent() {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, svg).map_err(|e| e.to_string())?;
+        eprintln!("Map: {p}");
+    }
     if let Some(p) = &otio_path {
         let text = build_otio(&name, film, &fmt)?;
         if let Some(dir) = Path::new(p).parent() {
@@ -1620,7 +2160,10 @@ fn run() -> Result<(), String> {
     }
     if describe {
         let facts = shot_facts(film, &fmt)?;
-        print!("{}", facts_json(&name, film, &facts));
+        print!(
+            "{}",
+            facts_json(&name, film, &facts, active_style.unwrap_or("none"))
+        );
         return Ok(());
     }
     if prompt_only {
@@ -1629,6 +2172,20 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
 
+    if let Some(other_name) = &compare {
+        let other = all
+            .iter()
+            .find(|(n, _)| *n == other_name.as_str())
+            .map(|(_, f)| f)
+            .ok_or_else(|| format!("Unknown film '{other_name}'. Use --list"))?;
+        let mine = shot_facts(film, &fmt)?;
+        let theirs = shot_facts(other, &fmt)?;
+        println!(
+            "{}",
+            compare_json(&name, film, &mine, other_name, other, &theirs)
+        );
+        return Ok(());
+    }
     let (layer, clean) = match pass.as_str() {
         "shaded" => (0, false),
         "clean" => (0, true),
@@ -1667,6 +2224,22 @@ fn run() -> Result<(), String> {
             return Err(format!("Subtitles file not found: {sub}"));
         }
         vf_parts.push(format!("subtitles='{}'", escape_subtitles_path(sub)));
+    }
+    if burnin {
+        let n = shot.unwrap_or(1);
+        if let Ok(facts) = shot_facts(film, &fmt) {
+            if let Some(f) = facts.get((n - 1) as usize) {
+                let focal = f.focal_mm.round() as i64;
+                let static_part = format!("{name} · Shot {n} · {focal}mm · frame ");
+                let esc = static_part
+                    .replace('\\', "\\\\")
+                    .replace(':', "\\:")
+                    .replace('\'', "\\'");
+                vf_parts.push(format!(
+                    "drawtext=text='{esc}%{{frame_num}}':x=24:y=h-64:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45"
+                ));
+            }
+        }
     }
     if !vf_parts.is_empty() && codec != "h264_vulkan" {
         // Photographic grade and/or burned subtitles in ffmpeg; the Vulkan path owns its -vf (format/hwupload).
@@ -1807,7 +2380,7 @@ fn run() -> Result<(), String> {
             .collect();
         let seconds = count as f64 / film.fps as f64;
         Some((
-            facts_json(&name, film, &facts),
+            facts_json(&name, film, &facts, active_style.unwrap_or("none")),
             prompt_text(&facts, film.fps, active_style),
             pack_readme(&name, seconds, facts.len(), fmt.w, fmt.h),
         ))
@@ -1815,6 +2388,22 @@ fn run() -> Result<(), String> {
         None
     };
 
+    let score_path: Option<String> = if score_flag {
+        let p = Path::new(&render_out)
+            .with_extension("wav")
+            .to_string_lossy()
+            .to_string();
+        let lengths: Vec<u32> = film.shots.iter().map(|s| s.length).collect();
+        score::write_wav(
+            &p,
+            &score::synth_score(&lengths, film.fps),
+            score::SAMPLE_RATE,
+        )?;
+        Some(p)
+    } else {
+        None
+    };
+    let effective_audio = audio.clone().or(score_path);
     let t0 = std::time::Instant::now();
     // GPU frames come back as RGBA and go to ffmpeg untouched; the CPU rasteriser writes RGB24.
     let in_fmt = if kind == "gpu" { "rgba" } else { "rgb24" };
@@ -1824,7 +2413,7 @@ fn run() -> Result<(), String> {
         .args(["-f", "rawvideo", "-pix_fmt", in_fmt, "-s", &size_arg, "-r"])
         .arg(film.fps.to_string())
         .args(["-i", "-"]);
-    match &audio {
+    match &effective_audio {
         Some(a) => {
             cmd.args(["-i", a.as_str()]);
         }
@@ -1833,7 +2422,7 @@ fn run() -> Result<(), String> {
         }
     }
     cmd.args(&post);
-    if audio.is_some() {
+    if effective_audio.is_some() {
         // apad + shortest: the video length decides, a shorter audio track is padded with silence.
         cmd.args([
             "-map",
@@ -1956,8 +2545,14 @@ fn run() -> Result<(), String> {
     if !status.success() {
         return Err("ffmpeg failed".into());
     }
-    if stills {
+    if stills || contact_sheet {
         extract_stills(film, &fmt, &render_out, first, count)?;
+    }
+    if shot_packs {
+        extract_shot_packs(film, &fmt, &render_out, first, count, active_style)?;
+    }
+    if contact_sheet {
+        make_contact_sheet(film, &render_out, first, count)?;
     }
     if pack {
         let (facts_s, prompt_s, readme_s) =
@@ -1982,7 +2577,7 @@ fn run() -> Result<(), String> {
         "cpu".to_string()
     };
     let json = format!(
-        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"style\": \"{}\",\n  \"export_seconds\": {secs:.3}\n}}\n",
+        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"score\": {score_flag},\n  \"style\": \"{}\",\n  \"export_seconds\": {secs:.3}\n}}\n",
         film.fps,
         adapter.replace('"', "'"),
         tier_label,
@@ -2150,11 +2745,13 @@ mod tests {
             "{}",
             facts[0].focal_mm
         );
-        let json = facts_json("starter", &film, &facts);
+        let json = facts_json("starter", &film, &facts, "none");
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(v["fps"], 24);
         assert_eq!(v["shots"][1]["start_frame"], 48);
         let p = prompt_text(&facts, film.fps, Some("noir"));
+        let facts_s = facts_json("starter", &film, &facts, "none");
+        assert!(facts_s.contains("\"size\""), "{facts_s}");
         assert!(p.contains("@vid1"), "{p}");
         assert!(p.contains("Shot 1"), "{p}");
         assert!(p.contains("Cut to shot 2"), "{p}");
@@ -2183,7 +2780,7 @@ mod tests {
         let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
         let resp = mcp_handle(&list, &all).unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 6);
+        assert_eq!(tools.len(), 8);
         assert!(tools.iter().any(|t| t["name"] == "render_film"));
         let bad = json!({"jsonrpc": "2.0", "id": 3, "method": "nope/method"});
         let resp = mcp_handle(&bad, &all).unwrap();
@@ -2197,5 +2794,55 @@ mod tests {
         let call_bad = json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "describe_film", "arguments": {"film": "nope"}}});
         let resp = mcp_handle(&call_bad, &all).unwrap();
         assert_eq!(resp["result"]["isError"], true);
+        let shot_call = json!({"jsonrpc": "2.0", "id": 6, "method": "tools/call", "params": {"name": "describe_shot", "arguments": {"film": "starter", "shot": 1}}});
+        let resp = mcp_handle(&shot_call, &all).unwrap();
+        let stext = resp["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(stext.contains("MM"), "{stext}");
+        assert!(stext.contains("subject fills"), "{stext}");
+    }
+
+    #[test]
+    fn style_and_subtitle_helpers() {
+        assert!(style_vf("warm").is_some());
+        assert!(style_vf("noir").is_some());
+        assert!(style_vf("bogus").is_none());
+        assert_eq!(escape_subtitles_path("C:\\caps\\a.srt"), "C\\:/caps/a.srt");
+    }
+
+    #[test]
+    fn compare_facts_reports_diffs() {
+        let mk = |focal: f64, size: &str| ShotFacts {
+            index: 1,
+            title: "A".to_string(),
+            start_frame: 0,
+            end_frame: 47,
+            focal_mm: focal,
+            focal_mm_end: focal,
+            lens_word: "wide".to_string(),
+            camera_phrase: "static, locked-off shot".to_string(),
+            moving: false,
+            eye: [0.0, 1.0, 5.0],
+            camera_to: [0.0, 1.0, 5.0],
+            size_name: size.to_string(),
+            view: "front".to_string(),
+            level: "eye level",
+            distance_m: 5.0,
+            subject_fill: 0.5,
+            subject_center: [0.0, 1.0, 0.0],
+            groups: vec![4],
+            qa: vec![],
+        };
+        let d = compare_facts(&[mk(35.0, "medium shot")], &[mk(28.0, "long shot")]);
+        assert!(d.iter().any(|x| x.contains("focal_mm")), "{d:?}");
+        assert!(d.iter().any(|x| x.contains("size")), "{d:?}");
+        assert!(compare_facts(&[mk(35.0, "medium shot")], &[mk(35.0, "medium shot")]).is_empty());
+    }
+
+    #[test]
+    fn svg_map_has_one_polyline_per_shot() {
+        let film = crate::films::starter::film();
+        let svg = build_svg_map(&film, &render::Format::LANDSCAPE).unwrap();
+        assert!(svg.contains("<svg"));
+        assert_eq!(svg.matches("<polyline").count(), 2);
     }
 }

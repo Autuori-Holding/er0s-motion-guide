@@ -20,6 +20,11 @@ cargo run --release -- my-film --pack                # AI reference zip (referen
 cargo run --release -- my-film --describe            # scene facts as JSON, no render
 cargo run --release -- my-film --mcp                 # MCP server over stdio for coding agents
 cargo run --release -- my-film --style noir --subtitles caps.srt --audio music.mp3   # grade + burned captions
+cargo run --release -- my-film --score                 # synthesized chord-pad soundtrack, muxed in
+cargo run --release -- my-film --shot 2 --burnin       # production-reference burn-in (shot, lens, frame)
+cargo run --release -- my-film --compare starter       # shot-by-shot diff of two films as JSON
+cargo run --release -- my-film --stills --shot-packs --contact-sheet   # PNG stills, per-shot packs, contact sheet
+cargo run --release -- my-film --map map.svg --describe    # top-down camera-path map plus facts JSON
 cargo run --release -- my-film --renderer gpu     # fail if no GPU (auto | gpu | cpu)
 cargo run --release -- my-film --shot 2 --out renders/take-02.mp4
 cargo run --release -- my-film --start 0 --frames 24
@@ -104,7 +109,7 @@ Tier A (>= 8 GB): 20M triangles per frame, shadow maps up to 4096, full-detail p
 `--pack` renders the reference pass and writes one zip: `reference.mp4` (every shot opens with a light mosaic frame, 96 columns; the frames between are heavily blurred on purpose), `prompt.txt` (built only from facts the engine owns: cut times, lens, camera phrases), `scene-facts.json` (shots, cuts, camera and groups per shot) and `README.txt`. The reference keeps camera, cuts and blocking while withholding figure detail, so a video model fills in look and motion itself. `--pass ref` renders the same blurmove look without the zip. If the timeline is longer than 30 s, the pack README warns that some video tools cap reference clips there.
 
 ## Agent surface
-`--describe <film>` prints scene facts as JSON. `--prompt <film>` prints the prompt text. `--otio <path>` writes an OpenTimelineIO cut list (hand-written JSON, no library; per-clip camera, lens, range and blocking metadata). `--stills` extracts first/last PNG stills plus per-shot `camera.json` next to the MP4. `--mcp` serves MCP over stdio with six tools (`list_films`, `describe_film`, `render_prompt`, `check`, `build_assets`, `render_film`); the render tools spawn this binary, so CLI and MCP share one implementation and cannot drift.
+`--describe <film>` prints scene facts as JSON: per-shot size, view, level, lens, distance, focus, subject fill and QA flags (camera below ground, steep down angle, subject occluded, heavy frame), all computed from the sampler. `--prompt <film>` prints the prompt text. `--compare <film>` prints a shot-by-shot diff of two films as JSON. `--burnin` (with `--shot`) burns film, shot, lens and frame number into the corner. `--score` synthesizes a deterministic chord-pad soundtrack and muxes it in. `--otio <path>` writes an OpenTimelineIO cut list (hand-written JSON, no library; per-clip camera, lens, range and blocking metadata). `--stills` extracts first/last PNG stills plus per-shot `camera.json`; `--shot-packs` adds per-shot folders and zips (stills, camera, prompt, README); `--contact-sheet` tiles the shot first frames into one PNG; `--map <path>` writes a top-down SVG of camera paths. `--mcp` serves MCP over stdio with eight tools (`list_films`, `describe_film`, `describe_shot`, `render_prompt`, `compare_films`, `check`, `build_assets`, `render_film`); the render tools spawn this binary, so CLI and MCP share one implementation and cannot drift. `--check` also test-encodes one tiny clip per listed encoder and reports the failure reason when one cannot start.
 
 ## Styles and subtitles
 `--style <name>` applies an ffmpeg grade (`--grade` alone means `warm`); filters are skipped with a note on the Vulkan encoder.
@@ -171,4 +176,4 @@ first, so a looped patrol has no corner at the seam. The spline follows key time
 - `src/films/`: your films, auto-registered by `build.rs`.
 
 ## Status
-Verified locally and in CI: unit tests in debug and release (CPU and GPU builds), an 88-case end-to-end matrix plus a 19-case pack/MCP matrix, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, and smoke-tests the packaged binaries.
+Verified locally and in CI: unit tests in debug and release (39 CPU / 42 GPU), end-to-end matrices of 88, 19 and 12 cases (119 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, and smoke-tests the packaged binaries.
