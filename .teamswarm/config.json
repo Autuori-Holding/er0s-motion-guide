@@ -1,6 +1,14 @@
 {
   "descrizione": "er0s-motion-guide (Rust CLI previs to MP4, wgpu GPU + CPU fallback, Sculta props)",
   "giri": "docs/squadra",
+  "cancello": [
+    {
+      "nome": "cargo-test",
+      "quando": "\\.rs$",
+      "comando": ["cargo", "test", "--offline", "--no-default-features"],
+      "secondi": 900
+    }
+  ],
   "sandbox": {
     "lettura": [
       "/home/autcir/.cargo/registry",
