@@ -1,0 +1,4 @@
+# Files whose SHA-256 is recorded in assets/registry.json must keep LF
+# endings on every OS, or Windows checkouts (CRLF) break the hash.
+fixtures/*.gltf text eol=lf
+assets/*.json text eol=lf
