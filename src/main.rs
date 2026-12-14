@@ -193,7 +193,7 @@ const RESERVED: &[&str] = &[
 ];
 
 /// Copy the starter into src/films/<name>.rs. build.rs registers it on the next build.
-fn scaffold(name: &str) -> Result<(), String> {
+fn film_name_stem(name: &str) -> Result<String, String> {
     let ok = name.chars().next().is_some_and(|c| c.is_ascii_lowercase())
         && name
             .chars()
@@ -207,6 +207,11 @@ fn scaffold(name: &str) -> Result<(), String> {
             "'{name}' is a reserved Rust word. Pick another name."
         ));
     }
+    Ok(stem)
+}
+
+fn scaffold(name: &str) -> Result<(), String> {
+    let stem = film_name_stem(name)?;
     let dir = Path::new("src/films");
     if !dir.is_dir() {
         return Err("Run --new from the project root (the folder with Cargo.toml)".into());
@@ -1219,6 +1224,7 @@ fn mcp_tools() -> serde_json::Value {
             "preset": {"type": "string"}, "out": {"type": "string"},
             "vram_gb": {"type": "number"}, "start": {"type": "integer"}, "frames": {"type": "integer"},
         }, "required": ["film"]}, "annotations": render_ann},
+        {"name": "ingest_video", "description": "Analyze an example video (cuts, palette, camera motion) and write a reusable film template to src/films/. Returns the analysis report JSON.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}}, "required": ["video"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
         {"name": "describe_shot", "description": "Film-vocabulary description of one shot: size, view, level, lens, distance, focus and QA flags.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}}, "required": ["film"]}, "annotations": ro},
         {"name": "compare_films", "description": "Compare two films shot by shot (focal length, size, camera movement) as JSON with a diffs list.", "inputSchema": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}, "annotations": ro},
     ]})
@@ -1320,6 +1326,22 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
             let xa = shot_facts(fa, &render::Format::LANDSCAPE)?;
             let xb = shot_facts(fb, &render::Format::LANDSCAPE)?;
             Ok(compare_json(an, fa, &xa, bn, fb, &xb))
+        }
+        "ingest_video" => {
+            let video = args
+                .get("video")
+                .and_then(|v| v.as_str())
+                .ok_or("ingest_video needs video (string)")?;
+            let threshold = args
+                .get("threshold")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.4);
+            if !(0.05..=0.95).contains(&threshold) {
+                return Err("threshold must be from 0.05 to 0.95".into());
+            }
+            let (report, path) =
+                ingest_video(video, args.get("name").and_then(|v| v.as_str()), threshold)?;
+            Ok(format!("{report}\nTemplate: {path}"))
         }
         "check" => spawn_self_text(&["--check".to_string()]),
         "build_assets" => {
@@ -1832,6 +1854,540 @@ fn make_contact_sheet(
     Ok(())
 }
 
+struct ShotAnalysis {
+    index: usize,
+    start_s: f64,
+    end_s: f64,
+    frames: u32,
+    palette: Vec<String>,
+    motion_label: String,
+    pan_px_s: f64,
+    tilt_px_s: f64,
+    residual: f64,
+    luma: f64,
+}
+
+struct IngestReport {
+    fps: f64,
+    width: u32,
+    height: u32,
+    duration_s: f64,
+    cuts_s: Vec<f64>,
+    shots: Vec<ShotAnalysis>,
+}
+
+fn probe_video(path: &str) -> Result<(f64, u32, u32, f64), String> {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_streams",
+            "-show_format",
+            "-of",
+            "json",
+            path,
+        ])
+        .output()
+        .map_err(|e| format!("could not run ffprobe: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("ffprobe failed on {path}"));
+    }
+    let v: serde_json::Value =
+        serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).map_err(|e| e.to_string())?;
+    let stream = v["streams"]
+        .as_array()
+        .and_then(|a| a.iter().find(|s| s["codec_type"] == "video"))
+        .ok_or("no video stream found")?;
+    let w = stream["width"].as_u64().unwrap_or(0) as u32;
+    let h = stream["height"].as_u64().unwrap_or(0) as u32;
+    let parse_rate = |key: &str| -> f64 {
+        let s = stream[key].as_str().unwrap_or("");
+        let mut it = s.split('/');
+        let num: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
+        let den: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(1.0);
+        if den > 0.0 { num / den } else { 0.0 }
+    };
+    let mut fps = parse_rate("avg_frame_rate");
+    if fps <= 0.0 {
+        fps = parse_rate("r_frame_rate");
+    }
+    let dur = v["format"]["duration"]
+        .as_str()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.0);
+    if w == 0 || h == 0 || dur <= 0.0 || fps <= 0.0 {
+        return Err(format!("could not probe size, fps or duration of {path}"));
+    }
+    Ok((fps, w, h, dur))
+}
+
+fn parse_showinfo_cuts(text: &str) -> Vec<f64> {
+    text.lines()
+        .filter_map(|l| {
+            let i = l.find("pts_time:")?;
+            l[i + 9..].split_whitespace().next()?.parse::<f64>().ok()
+        })
+        .collect()
+}
+
+fn mean_abs_diff(a: &[u8], b: &[u8]) -> f64 {
+    let n = a.len().min(b.len());
+    if n == 0 {
+        return 0.0;
+    }
+    let mut sum = 0f64;
+    for i in 0..n {
+        sum += (a[i] as f64 - b[i] as f64).abs();
+    }
+    sum / n as f64
+}
+
+/// Group diff spikes within 0.5 s and keep the strongest time in each group.
+fn diff_cuts(times: &[f64], diffs: &[f64], thresh: f64) -> Vec<f64> {
+    let cand: Vec<usize> = (1..times.len())
+        .filter(|&i| diffs.get(i).copied().unwrap_or(0.0) > thresh)
+        .collect();
+    let mut out: Vec<f64> = Vec::new();
+    let mut i = 0;
+    while i < cand.len() {
+        let mut best = cand[i];
+        let mut j = i + 1;
+        while j < cand.len() && times[cand[j]] - times[best] <= 0.5 {
+            if diffs[cand[j]] > diffs[best] {
+                best = cand[j];
+            }
+            j += 1;
+        }
+        out.push((times[best] + times[best - 1]) / 2.0);
+        i = j;
+    }
+    out.retain(|&t| t > 0.25);
+    out
+}
+
+/// Cut detection: sampled frame differences first (deterministic), with the
+/// ffmpeg scene-score selection as a fallback when no cut crosses the bar.
+fn detect_cuts(
+    path: &str,
+    threshold: f64,
+    duration: f64,
+    src_w: u32,
+    src_h: u32,
+) -> Result<Vec<f64>, String> {
+    let step = (duration / 600.0).max(0.25);
+    let mut times: Vec<f64> = Vec::new();
+    let mut samples: Vec<Vec<u8>> = Vec::new();
+    let mut t = step / 2.0;
+    while t < duration {
+        let (bytes, _) = grab_frame(path, t, 160, src_w, src_h, "gray")?;
+        times.push(t);
+        samples.push(bytes);
+        t += step;
+    }
+    let mut diffs: Vec<f64> = vec![0.0];
+    for w in samples.windows(2) {
+        diffs.push(mean_abs_diff(&w[0], &w[1]));
+    }
+    let thresh = 6.0 + threshold * 45.0;
+    let cuts = diff_cuts(&times, &diffs, thresh);
+    if !cuts.is_empty() {
+        return Ok(cuts);
+    }
+    let filt = format!("select='gt(scene\\,{threshold})',showinfo");
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y", "-v", "info", "-i", path, "-vf", &filt, "-f", "null", "-",
+        ])
+        .output()
+        .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+    let err_text = String::from_utf8_lossy(&out.stderr).to_string();
+    let times = parse_showinfo_cuts(&err_text);
+    if !out.status.success() && times.is_empty() {
+        return Err(format!("scene detection failed on {path}"));
+    }
+    let mut cuts: Vec<f64> = Vec::new();
+    for t in times {
+        if t > 0.3 && cuts.last().is_none_or(|&last| t - last >= 0.3) {
+            cuts.push(t);
+        }
+    }
+    Ok(cuts)
+}
+
+fn grab_frame(
+    path: &str,
+    at: f64,
+    width: u32,
+    src_w: u32,
+    src_h: u32,
+    fmt: &str,
+) -> Result<(Vec<u8>, u32), String> {
+    let mut hh = ((width as f64 * src_h as f64 / src_w.max(1) as f64) / 2.0).round() * 2.0;
+    if hh < 2.0 {
+        hh = 2.0;
+    }
+    let hh = hh as u32;
+    let filt = format!("scale={width}:{hh},format={fmt}");
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-ss",
+            &format!("{at:.3}"),
+            "-i",
+            path,
+            "-frames:v",
+            "1",
+            "-vf",
+            &filt,
+            "-f",
+            "rawvideo",
+            "-",
+        ])
+        .output()
+        .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+    let channels = if fmt == "gray" { 1 } else { 3 };
+    if !out.status.success() || out.stdout.len() < width as usize * hh as usize * channels {
+        return Err(format!("could not sample frame at {at:.2}s of {path}"));
+    }
+    Ok((out.stdout, hh))
+}
+
+fn dominant_palette(rgb: &[u8], count: usize) -> Vec<String> {
+    let mut counts = [0u32; 4096];
+    let mut sums = [[0u64; 3]; 4096];
+    for p in rgb.chunks_exact(3) {
+        let bi = ((p[0] >> 4) as usize) * 256 + ((p[1] >> 4) as usize) * 16 + (p[2] >> 4) as usize;
+        counts[bi] += 1;
+        for k in 0..3 {
+            sums[bi][k] += p[k] as u64;
+        }
+    }
+    let mut bins: Vec<usize> = (0..4096).filter(|&b| counts[b] > 0).collect();
+    bins.sort_by(|&a, &b| counts[b].cmp(&counts[a]).then_with(|| a.cmp(&b)));
+    bins.iter()
+        .take(count)
+        .map(|&b| {
+            let n = counts[b].max(1) as u64;
+            format!(
+                "#{:02x}{:02x}{:02x}",
+                sums[b][0] / n,
+                sums[b][1] / n,
+                sums[b][2] / n
+            )
+        })
+        .collect()
+}
+
+fn luma_mean(rgb: &[u8]) -> f64 {
+    if rgb.is_empty() {
+        return 0.0;
+    }
+    let mut sum = 0f64;
+    let mut n = 0f64;
+    for p in rgb.chunks_exact(3) {
+        sum += 0.2126 * p[0] as f64 + 0.7152 * p[1] as f64 + 0.0722 * p[2] as f64;
+        n += 1.0;
+    }
+    sum / n.max(1.0)
+}
+
+/// Block-match shift from frame `a` to frame `b` (content motion), with mean abs residual.
+fn estimate_shift(a: &[u8], b: &[u8], w: usize, h: usize) -> (i32, i32, f64) {
+    let maxs = 12i32;
+    let margin = (maxs + 2) as usize;
+    if w <= 2 * margin || h <= 2 * margin || a.len() < w * h || b.len() < w * h {
+        return (0, 0, 0.0);
+    }
+    let mut best = (0i32, 0i32, f64::INFINITY);
+    for dy in -maxs..=maxs {
+        for dx in -maxs..=maxs {
+            let mut sum = 0f64;
+            let mut n = 0f64;
+            for y in margin..h - margin {
+                for x in margin..w - margin {
+                    let av = a[y * w + x] as f64;
+                    let bv = b[(y as i32 + dy) as usize * w + (x as i32 + dx) as usize] as f64;
+                    sum += (av - bv).abs();
+                    n += 1.0;
+                }
+            }
+            let mean = sum / n.max(1.0);
+            if mean < best.2 {
+                best = (dx, dy, mean);
+            }
+        }
+    }
+    best
+}
+
+fn camera_label(pan: f64, tilt: f64, residual: f64) -> &'static str {
+    if pan.abs() >= 8.0 && pan.abs() >= tilt.abs() {
+        if pan > 0.0 {
+            "camera pans left"
+        } else {
+            "camera pans right"
+        }
+    } else if tilt.abs() >= 8.0 {
+        if tilt > 0.0 {
+            "camera tilts up"
+        } else {
+            "camera tilts down"
+        }
+    } else if residual >= 7.0 {
+        "subject motion, camera locked"
+    } else {
+        "static, locked-off shot"
+    }
+}
+
+fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, String> {
+    let (fps, w, h, dur) = probe_video(path)?;
+    let mut cuts = detect_cuts(path, threshold, dur, w, h)?;
+    cuts.retain(|&t| t < dur - 0.25);
+    let mut bounds: Vec<f64> = vec![0.0];
+    for &c in &cuts {
+        if c - bounds.last().copied().unwrap_or(0.0) >= 0.2 {
+            bounds.push(c);
+        }
+    }
+    bounds.push(dur);
+    let mut shots = Vec::new();
+    for i in 0..bounds.len().saturating_sub(1) {
+        let (s, e) = (bounds[i], bounds[i + 1]);
+        let mid = (s + e) / 2.0;
+        let (rgb, _rh) = grab_frame(path, mid, 64, w, h, "rgb24")?;
+        let palette = dominant_palette(&rgb, 4);
+        let luma = luma_mean(&rgb);
+        let t0 = s + (e - s) * 0.25;
+        let mut t1 = s + (e - s) * 0.75;
+        if t1 <= t0 {
+            t1 = (e - 0.05).max(t0 + 0.01);
+        }
+        let (ga, gh) = grab_frame(path, t0, 160, w, h, "gray")?;
+        let (gb, _) = grab_frame(path, t1, 160, w, h, "gray")?;
+        let (dx, dy, resid) = estimate_shift(&ga, &gb, 160, gh as usize);
+        let dt = (t1 - t0).max(0.01);
+        let scale = w as f64 / 160.0;
+        let pan = dx as f64 * scale / dt;
+        let tilt = dy as f64 * scale / dt;
+        shots.push(ShotAnalysis {
+            index: i + 1,
+            start_s: s,
+            end_s: e,
+            frames: (((e - s) * fps).round() as u32).max(1),
+            palette,
+            motion_label: camera_label(pan, tilt, resid).to_string(),
+            pan_px_s: pan,
+            tilt_px_s: tilt,
+            residual: resid,
+            luma,
+        });
+    }
+    if shots.is_empty() {
+        return Err(format!("no shots detected in {path}"));
+    }
+    Ok(IngestReport {
+        fps,
+        width: w,
+        height: h,
+        duration_s: dur,
+        cuts_s: cuts,
+        shots,
+    })
+}
+
+fn report_json(source: &str, r: &IngestReport) -> String {
+    use serde_json::json;
+    let shots: Vec<serde_json::Value> = r
+        .shots
+        .iter()
+        .map(|s| {
+            json!({
+                "index": s.index,
+                "start_s": round2(s.start_s),
+                "end_s": round2(s.end_s),
+                "frames": s.frames,
+                "palette": s.palette,
+                "motion": s.motion_label,
+                "pan_px_s": round2(s.pan_px_s),
+                "tilt_px_s": round2(s.tilt_px_s),
+                "residual": round2(s.residual),
+                "luma": round2(s.luma),
+            })
+        })
+        .collect();
+    let v = json!({
+        "source": source,
+        "duration_s": round2(r.duration_s),
+        "fps": round2(r.fps),
+        "width": r.width,
+        "height": r.height,
+        "cuts_s": r.cuts_s.iter().map(|c| round2(*c)).collect::<Vec<_>>(),
+        "shots": shots,
+    });
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
+    )
+}
+
+fn template_stem(requested: Option<&str>, video_path: &str) -> Result<String, String> {
+    if let Some(r) = requested {
+        return film_name_stem(r);
+    }
+    let stem_raw = Path::new(video_path)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let mut cleaned = String::new();
+    for c in stem_raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+            cleaned.push(c.to_ascii_lowercase());
+        } else {
+            cleaned.push('-');
+        }
+    }
+    let cleaned = cleaned.trim_matches('-').to_string();
+    if cleaned.is_empty() {
+        return Err(
+            "Could not derive a template name from the video file name; pass --as <name>.".into(),
+        );
+    }
+    let candidate = if cleaned.chars().next().is_some_and(|c| c.is_ascii_digit()) {
+        format!("template-{cleaned}")
+    } else {
+        cleaned
+    };
+    film_name_stem(&candidate)
+}
+
+/// Generate a reusable Rust film template from the ingest report.
+/// Camera moves follow the detected motion label per shot; palette and
+/// shot lengths come straight from the analysis.
+fn template_code(source: &str, report: &IngestReport) -> String {
+    let mut palette: Vec<String> = report
+        .shots
+        .first()
+        .map(|s| s.palette.clone())
+        .unwrap_or_else(|| vec!["#557282".to_string()]);
+    while palette.len() < 2 {
+        let last = palette
+            .last()
+            .cloned()
+            .unwrap_or_else(|| "#557282".to_string());
+        palette.push(last);
+    }
+    palette.truncate(6);
+    let pal_const = palette
+        .iter()
+        .map(|c| format!("0x{}", c.trim_start_matches('#')))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let frames_const = report
+        .shots
+        .iter()
+        .map(|s| s.frames.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut header = String::new();
+    header += &format!("// Template generated by --ingest from \"{source}\".\n");
+    header += &format!(
+        "// {}x{}, {:.2} fps, {} shots. Palette and timing come from the analysis;\n// camera positions are starting points - tune them to taste.\n",
+        report.width,
+        report.height,
+        report.fps,
+        report.shots.len()
+    );
+    for s in &report.shots {
+        header += &format!(
+            "// Shot {}: {:.2}-{:.2} s, {} — palette {}\n",
+            s.index,
+            s.start_s,
+            s.end_s,
+            s.motion_label,
+            s.palette.join(" ")
+        );
+    }
+    let mut arms = String::new();
+    for s in &report.shots {
+        let cam = match s.motion_label.as_str() {
+            "camera pans right" => {
+                "v(0.0, 2.8, 9.0), v(-2.5, 1.0, 0.0).lerp(v(2.5, 1.0, 0.0), t.u), 35.0"
+            }
+            "camera pans left" => {
+                "v(0.0, 2.8, 9.0), v(2.5, 1.0, 0.0).lerp(v(-2.5, 1.0, 0.0), t.u), 35.0"
+            }
+            "camera tilts up" => {
+                "v(0.0, 2.8, 9.0), v(0.0, 0.4, 0.0).lerp(v(0.0, 2.2, 0.0), t.u), 35.0"
+            }
+            "camera tilts down" => {
+                "v(0.0, 2.8, 9.0), v(0.0, 2.2, 0.0).lerp(v(0.0, 0.4, 0.0), t.u), 35.0"
+            }
+            _ => "v(0.0, 2.8, 9.0), v(0.0, 1.0, 0.0), 35.0",
+        };
+        arms += &format!(
+            "        {} => s.camera({cam}), // {}\n",
+            s.index - 1,
+            s.motion_label
+        );
+    }
+    let mut shot_entries = String::new();
+    for s in &report.shots {
+        if !shot_entries.is_empty() {
+            shot_entries += ",\n            ";
+        }
+        shot_entries += &format!(
+            "Shot {{ name: \"Shot {}\", length: SHOT_FRAMES[{}], stage }}",
+            s.index,
+            s.index - 1
+        );
+    }
+    format!(
+        "{header}use crate::film::{{Beat, Film, Shot}};\nuse crate::math::*;\nuse crate::scene::*;\n\nconst PALETTE: [u32; {pal_len}] = [{pal_const}];\nconst SHOT_FRAMES: [u32; {shot_count}] = [{frames_const}];\n\nfn set(s: &mut Scene) {{\n    s.group = GROUND;\n    s.cuboid(Frame::default(), v(0.0, -0.1, 0.0), v(60.0, 0.2, 40.0), PALETTE[0]);\n    s.group = SET;\n    for i in 0..7 {{\n        let col = PALETTE[(i as usize) % PALETTE.len()];\n        s.cuboid(Frame::default(), v(-9.0 + i as f64 * 3.0, 1.0, -4.0), v(2.0, 2.0, 1.2), col);\n        s.cuboid(Frame::default(), v(-9.0 + i as f64 * 3.0, 0.75, 3.5), v(2.0, 1.5, 1.2), col);\n    }}\n    s.group = LEAD;\n    s.ball(Frame::default(), v(1.5, 1.35, 0.0), v(0.5, 0.5, 0.5), PALETTE[1 % PALETTE.len()], Basis::default(), 12);\n}}\n\npub fn stage(s: &mut Scene, t: &mut Beat) {{\n    match t.shot {{\n{arms}        _ => s.camera(v(0.0, 2.8, 9.0), v(0.0, 1.0, 0.0), 35.0),\n    }}\n    set(s);\n}}\n\npub fn film() -> Film {{\n    Film {{\n        fps: {fps_int},\n        shots: vec![\n            {shot_entries},\n        ],\n    }}\n}}\n",
+        pal_len = palette.len(),
+        pal_const = pal_const,
+        shot_count = report.shots.len(),
+        frames_const = frames_const,
+        header = header,
+        arms = arms,
+        shot_entries = shot_entries,
+        fps_int = report.fps.round() as u32,
+    )
+}
+
+/// Analyze an example video and write a reusable film template for it.
+/// Returns (report JSON, template path). The template renders immediately;
+/// camera positions are tuned starting points, not a copy of the source look.
+fn ingest_video(
+    video: &str,
+    requested: Option<&str>,
+    threshold: f64,
+) -> Result<(String, String), String> {
+    if !Path::new(video).is_file() {
+        return Err(format!("Video file not found: {video}"));
+    }
+    if !have("ffmpeg") || !have("ffprobe") {
+        return Err("ffmpeg and ffprobe not found on PATH".into());
+    }
+    let dir = Path::new("src/films");
+    if !dir.is_dir() {
+        return Err("Run --ingest from the project root (the folder with Cargo.toml)".into());
+    }
+    let stem = template_stem(requested, video)?;
+    let file = dir.join(format!("{stem}.rs"));
+    if file.exists() {
+        return Err(format!(
+            "Template '{stem}' already exists. Pick a new name with --as."
+        ));
+    }
+    let report = analyze_video(video, threshold)?;
+    let code = template_code(video, &report);
+    fs::write(&file, code).map_err(|e| e.to_string())?;
+    Ok((report_json(video, &report), file.display().to_string()))
+}
+
 /// Frame range for `--shot N` with an optional `--frames` limit inside the shot.
 fn range_for_shot(
     film: &film::Film,
@@ -1889,6 +2445,9 @@ fn run() -> Result<(), String> {
     let mut otio_path: Option<String> = None;
     let mut style: Option<String> = None;
     let mut subtitles: Option<String> = None;
+    let mut ingest_path: Option<String> = None;
+    let mut ingest_as: Option<String> = None;
+    let mut scene_threshold: f64 = 0.4;
     let mut compare: Option<String> = None;
     let mut map_path: Option<String> = None;
     let (mut burnin, mut score_flag, mut shot_packs, mut contact_sheet) =
@@ -1946,6 +2505,17 @@ fn run() -> Result<(), String> {
             "--shot-packs" => shot_packs = true,
             "--contact-sheet" => contact_sheet = true,
             "--map" => map_path = Some(val("--map")?),
+            "--ingest" => ingest_path = Some(val("--ingest")?),
+            "--as" => ingest_as = Some(val("--as")?),
+            "--scene-threshold" => {
+                let v: f64 = val("--scene-threshold")?
+                    .parse()
+                    .map_err(|_| "Bad --scene-threshold")?;
+                if !(0.05..=0.95).contains(&v) {
+                    return Err("--scene-threshold must be from 0.05 to 0.95".into());
+                }
+                scene_threshold = v;
+            }
             "--otio" => otio_path = Some(val("--otio")?),
             "--assets" => assets = true,
             "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
@@ -1976,6 +2546,15 @@ fn run() -> Result<(), String> {
     };
     if mcp_mode {
         return run_mcp(all);
+    }
+    if let Some(video) = &ingest_path {
+        if name.is_some() {
+            return Err("--ingest does not take a film name; use --as <template-name>".into());
+        }
+        let (report, path) = ingest_video(video, ingest_as.as_deref(), scene_threshold)?;
+        println!("{report}");
+        eprintln!("Template: {path}");
+        return Ok(());
     }
     if assets {
         build_assets(
@@ -2780,7 +3359,7 @@ mod tests {
         let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
         let resp = mcp_handle(&list, &all).unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 8);
+        assert_eq!(tools.len(), 9);
         assert!(tools.iter().any(|t| t["name"] == "render_film"));
         let bad = json!({"jsonrpc": "2.0", "id": 3, "method": "nope/method"});
         let resp = mcp_handle(&bad, &all).unwrap();
@@ -2844,5 +3423,96 @@ mod tests {
         let svg = build_svg_map(&film, &render::Format::LANDSCAPE).unwrap();
         assert!(svg.contains("<svg"));
         assert_eq!(svg.matches("<polyline").count(), 2);
+    }
+
+    #[test]
+    fn template_names_are_sanitized_and_validated() {
+        assert_eq!(
+            template_stem(None, "My Cool Video!.mp4").unwrap(),
+            "my_cool_video"
+        );
+        assert_eq!(template_stem(None, "123.mp4").unwrap(), "template_123");
+        assert_eq!(
+            template_stem(Some("good-name"), "x.mp4").unwrap(),
+            "good_name"
+        );
+        assert!(template_stem(Some("Bad Name"), "x.mp4").is_err());
+        assert!(template_stem(Some("type"), "x.mp4").is_err());
+        assert!(template_stem(None, "/tmp/!!!.mp4").is_err());
+    }
+
+    #[test]
+    fn showinfo_cuts_parse() {
+        let text = "frame=1 pts_time:0.500000\n[Parsed_showinfo_1 @ 0x0] n:2 pts_time:2.250000 dur:0\nnoise\nn:3 pts_time:4.000000\n";
+        assert_eq!(parse_showinfo_cuts(text), vec![0.5, 2.25, 4.0]);
+    }
+
+    #[test]
+    fn diff_cuts_group_strongest_spike() {
+        let times: Vec<f64> = (0..20).map(|i| i as f64 * 0.25 + 0.125).collect();
+        let mut diffs = vec![1.0f64; 20];
+        diffs[12] = 30.0; // spike arriving at t=3.125 -> cut midpoint 3.0
+        diffs[11] = 18.0; // weaker neighbour inside the same 0.5 s group
+        assert_eq!(diff_cuts(&times, &diffs, 24.0), vec![3.0]);
+        assert!(diff_cuts(&times, &diffs, 40.0).is_empty());
+    }
+
+    #[test]
+    fn palette_quantizes_to_dominant_colours() {
+        let mut rgb = Vec::new();
+        for _ in 0..4 {
+            rgb.extend_from_slice(&[255, 0, 0]);
+        }
+        for _ in 0..4 {
+            rgb.extend_from_slice(&[0, 0, 255]);
+        }
+        let pal = dominant_palette(&rgb, 2);
+        assert_eq!(pal.len(), 2);
+        assert!(pal.contains(&"#ff0000".to_string()), "{pal:?}");
+        assert!(pal.contains(&"#0000ff".to_string()), "{pal:?}");
+    }
+
+    #[test]
+    fn shift_estimation_recovers_translation() {
+        let (w, h) = (48usize, 32usize);
+        let f = |x: i32, y: i32| ((x * 7 + y * 13).rem_euclid(251)) as u8;
+        let mut a = vec![0u8; w * h];
+        let mut b = vec![0u8; w * h];
+        for y in 0..h as i32 {
+            for x in 0..w as i32 {
+                a[(y as usize) * w + x as usize] = f(x, y);
+                b[(y as usize) * w + x as usize] = f(x - 3, y + 2);
+            }
+        }
+        let (dx, dy, resid) = estimate_shift(&a, &b, w, h);
+        assert_eq!((dx, dy), (3, -2), "residual {resid}");
+        assert!(resid < 1.0, "{resid}");
+    }
+
+    #[test]
+    fn template_code_embeds_frames_and_palette() {
+        let report = IngestReport {
+            fps: 24.0,
+            width: 1920,
+            height: 1080,
+            duration_s: 2.0,
+            cuts_s: vec![],
+            shots: vec![ShotAnalysis {
+                index: 1,
+                start_s: 0.0,
+                end_s: 2.0,
+                frames: 48,
+                palette: vec!["#ff0000".to_string(), "#00ff00".to_string()],
+                motion_label: "static, locked-off shot".to_string(),
+                pan_px_s: 0.0,
+                tilt_px_s: 0.0,
+                residual: 1.0,
+                luma: 100.0,
+            }],
+        };
+        let code = template_code("clip.mp4", &report);
+        assert!(code.contains("pub fn film()"), "{code}");
+        assert!(code.contains("SHOT_FRAMES: [u32; 1] = [48]"), "{code}");
+        assert!(code.contains("0xff0000"), "{code}");
     }
 }
