@@ -128,6 +128,9 @@ Tier A (>= 8 GB): 20M triangles per frame, shadow maps up to 4096, full-detail p
 ## Ingest: video to template
 `--ingest <video.mp4> [--as <name>] [--scene-threshold 0.05..0.95]` analyzes an example video and writes a reusable film template to `src/films/<name>.rs` (refuses to overwrite). Detection is deterministic and offline: ffprobe for size/fps/duration, frame-difference cuts on sampled frames (ffmpeg scene-score as fallback), dominant palette and luma from a mid-shot frame, and block-matched content shift for pan/tilt labels. The JSON report printed to stdout lists cuts, per-shot frames, palette, motion label and luminance. The generated film encodes the detected shot lengths, palette and camera-move labels as starting points to tune — structure and timing transfer, look does not. The same analysis is exposed as the MCP `ingest_video` tool.
 
+## WebAssembly status
+Both feature sets compile-check for `wasm32-unknown-unknown` (locally and in the dedicated CI `wasm` job): the CPU rasteriser core with `--no-default-features`, and the wgpu GPU path with default features. A browser runtime (library target plus JS glue and a canvas loop) is not implemented yet; compile-clean is the current foundation. We deliberately do not build on `unrust` (unmaintained since 2018, nightly-era APIs) or on `webglue` 0.1 (a thin WebGL2 wrapper we do not need while wgpu already covers WebGPU/WebGL2). The framework-free Rust/WASM direction itself follows the analysis in community write-ups: our Rust core is the renderer, so a future viewer needs no JavaScript framework layer.
+
 ## GPU performance notes
 - One non-instanced draw per pass (3 vertices per triangle) instead of one instance per triangle.
 - Storage buffers and bind groups are reused and only grow when a scene gets bigger.
@@ -181,4 +184,4 @@ first, so a looped patrol has no corner at the seam. The spline follows key time
 - `src/films/`: your films, auto-registered by `build.rs`.
 
 ## Status
-Verified locally and in CI: unit tests in debug and release (50 CPU / 53 GPU), end-to-end matrices of 88, 19 and 13 cases (120 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, and smoke-tests the packaged binaries.
+Verified locally and in CI: unit tests in debug and release (50 CPU / 53 GPU), end-to-end matrices of 88, 19 and 13 cases (120 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, smoke-tests the packaged binaries, and compile-checks both feature sets for wasm32-unknown-unknown.
