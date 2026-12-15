@@ -1,6 +1,6 @@
 # Benchmark: Spacetime Art, from a cloud to a black hole
 
-Stato: **beta dal 15 dicembre 2026, ridichiarata dopo il voto 2**. Il primo tentativo prendeva 2 perché la resa visiva era grossolana. Questo documento elenca le correzioni fatte e le prove rifatte sul codice finale. Se una modifica futura rompe il render o sposta le fasi, la beta va ricontrollata prima di dichiararla di nuovo.
+Stato: **beta non dichiarata**. Il 15 dicembre il titolare ha dato **voto 4** al render con SHA `8e2e02f6` e ha indicato come debole tutto l'impianto: disco e sole, collisione, galassia, buco nero, luce e materia, titoli. La richiesta è tornata in corso. Sotto ci sono le correzioni del secondo giro e le misure del render nuovo. La beta si dichiara solo dopo un voto alto del titolare.
 
 ## Riferimento
 
@@ -14,15 +14,19 @@ Stato: **beta dal 15 dicembre 2026, ridichiarata dopo il voto 2**. Il primo tent
 
 Palette misurate sul riferimento: shot 1 `#2b3447` con luma 71,5, shot 2 `#182235` con luma 43,2, shot 3 `#0b182a` con luma 51,2.
 
-## Correzioni dopo il voto 2
+## Perché il 4
 
-Nebbia e alone non sono più nuvole di quadratini opachi. Ora sono dischi ellittici concentrici sfumati, con sopra una grana da un pixel, e l'alone solare sfuma nel colore della foschia invece di stampare un cupolone chiaro.
+Il motore disegna particelle e primitive piatte. Il riferimento ha luce volumetrica: foschia continua, aloni che sfumano, materia che si compenetra. Nel nostro render i puntini restano puntini, i bordi dei dischi sfumati si vedono e la foschia è un velo piatto. Il voto 4 dice che la somiglianza di fase non basta se la materia non è credibile.
 
-I titoli sono in `assets/spacetime-benchmark.ass`, con la stessa misura del riferimento: Title 22, Mid 17, Small 13, wordmark SPACETIME 12, Box 19. Il wordmark resta in alto per tutto il film. Il trattino lungo è stato tolto.
+## Correzioni del secondo giro
 
-La griglia è fatta di linee sottili curve su un piano infossato. La scacchiera a contrasto basso non c'è più.
+Il grado `cosmic` ora sfoca di un pixel prima del contrasto e del bloom. I puntini diventano grana fine e la scena legge come ripresa, non come grafico.
 
-La galassia ha quattro bracci con avvolgimenti diversi per particella. Il buco nero è più grande, con anello fotonico bianco e arco caldo sotto l'ombra. La collisione ha la Terra più piccola, con macchie di terra, e il pennacchio ancorato al punto di impatto.
+L'alone solare sfuma nel colore della nebbia. I titoli sono in `assets/spacetime-benchmark.ass` con le misure del riferimento: Title 22, Mid 17, Small 13, wordmark 12, Box 19. Il trattino lungo non c'è.
+
+La tavolozza del primo shot è più scura, la galassia è più piccola con il nucleo più netto, la griglia è più discreta, il sole è un disco emissivo e non una sfera ombreggiata.
+
+Il disco ha più particelle di anello, più grandi e più calde, e la polvere di fondo più spenta. Il cielo del primo shot non è più lavato dalla nebbia in alto.
 
 ## La nostra ricreazione
 
@@ -34,27 +38,25 @@ cargo run --release -- spacetime-benchmark --size 360x640 --style cosmic \
     --out renders/spacetime-benchmark.mp4
 ```
 
-Uscita verificata il 15/12 sul codice finale: 2306 fotogrammi a 30 fps, 360x640, 76,87 s, renderer GPU Vulkan su RTX 5060, encoder libx264 più AAC, export in 71,9 s. SHA-256 del file: `8e2e02f6100b715eff73b5263e533b3dcd630cfb6a2bbdf4415dfd50484f79d5`. Due render dello stesso codice hanno dato lo stesso SHA. Il file MP4 non sta nel repo, sta in `renders/`. I fotogrammi fermi sotto stanno nel repo.
+Uscita del secondo giro, 15 dicembre: 2306 fotogrammi a 30 fps, 360x640, 76,87 s, renderer GPU Vulkan su RTX 5060, libx264 più AAC, export in 65,5 s, 30.500.180 byte. SHA-256: `e26175a52c36c8b54c01f3a71732ca7fd134b9f55d8fa8ed2061fdf203b3b204`. Il render del primo giro, con SHA `8e2e02f6`, era risultato identico su due esecuzioni dello stesso codice.
 
-L'ingest sulla nostra uscita legge due tagli, a 26,75 s e 75,5 s. Palette `#394458` con luma 75,0 sul primo shot, `#1a2436` con luma 55,4 dal secondo. Audio presente, medio -19,8 dB, massimo -10,2 dB, nessun silenzio.
+L'ingest sulla nostra uscita legge un taglio, a 75,5 s, luma media 46,4, colore dominante `#091726`. Audio presente, medio -19,8 dB, massimo -10,2 dB, nessun silenzio.
 
 ## Fasi, con gli stessi tempi del riferimento
 
 | Tempo | Riferimento | Nostra ricreazione |
 | --- | --- | --- |
 | 0-3 s | griglia che si infossa, sole rosso piccolo, titolo sul mass bends spacetime | griglia a linee curve con fossetta, ember rosso piccolo, stesso titolo |
-| 3-10 s | il sole si accende, il gas lasciato si dispone a disco | accensione con `smooth` su raggio e colore, alone caldo che sfuma nella nebbia, particelle che si appiattiscono in disco |
-| 10-26 s | anelli del disco e pianeti che crescono, da Giove a Venere ed Earth | sei anelli di densità, sette pianeti ai tempi delle etichette, Saturno con anello di particelle |
-| 26,75-33,25 s | collisione: nucleo luminoso, pianeta blu, corrente di detriti | Terra con macchie di terra, pennacchio caldo ancorato all'impatto, corrente di detriti, Luna |
+| 3-10 s | il sole si accende, il gas lasciato si dispone a disco | accensione con `smooth`, alone caldo nella nebbia, particelle che si appiattiscono |
+| 10-26 s | anelli del disco e pianeti che crescono, da Giove a Venere ed Earth | anelli di densità nel disco, sette pianeti ai tempi delle etichette, Saturno con anello |
+| 26,75-33,25 s | collisione: nucleo luminoso, pianeta blu, corrente di detriti | Terra con macchie di terra, pennacchio caldo all'impatto, corrente di detriti, Luna |
 | 33,25-42 s | pianeti in orbita con scie, titoli sul cadere sempre | orbite con scie di particelle e anelli punteggiati |
 | 42-58 s | zoom indietro a galassia a spirale, archi observed e predicted | camera che sale, galassia a quattro bracci, archi con marcatori bianchi e arancio |
-| 58-66 s | Sagittarius A*: buco nero con anello di accrescimento | ombra nera più grande, anello fotonico bianco, arco caldo sotto, archi lensati verticali |
+| 58-66 s | Sagittarius A*: buco nero con anello di accrescimento | ombra nera, anello fotonico bianco, arco caldo sotto, archi lensati verticali |
 | 66-70 s | una stella viene strappata in una corrente | stella che si avvicina e si stringe, corrente di particelle verso il centro |
 | 70-76,8 s | una nuvola collassa di nuovo, poi un nuovo sole nella nebbia | disco che ritorna, cielo che schiarisce, sole piccolo che rinasce e loop sui primi 1,3 s |
 
 ## Confronto fotogrammi
-
-I tre fermi sono gli stessi istanti del riferimento. Titoli, palette e soggetto dominante sono stati confrontati a vista il 15/12 sul render finale.
 
 | Istante | Riferimento | Nostra uscita |
 | --- | --- | --- |
@@ -62,26 +64,24 @@ I tre fermi sono gli stessi istanti del riferimento. Titoli, palette e soggetto 
 | 30 s | `benchmark/ref-30s.png` | `benchmark/ours-30s.png` |
 | 63 s | `benchmark/ref-63s.png` | `benchmark/ours-63s.png` |
 
-A 14 s il titolo ha la stessa larghezza del riferimento, il sole ha l'alone caldo e il disco è di particelle fini. A 30 s il titolo coincide, la Terra è più piccola e il pennacchio parte dal punto di impatto. A 63 s il buco nero ha l'ombra grande, l'anello bianco e l'arco caldo.
+A 14 s il titolo ha la stessa larghezza del riferimento e la scena è più morbida, ma gli anelli del disco non si leggono come nel riferimento. A 30 s il titolo coincide e il pennacchio parte dall'impatto, ma la Terra resta una sfera liscia. A 63 s il buco nero ha ombra e anello bianco, ma gli archi lensati sono solo accennati.
 
 ## Differenze note, dichiarate
 
-Il motore è un rasterizzatore di primitive piatte. Il riferimento usa volumetrie e bagliori continui. I nostri aloni sono dischi sfumati più grana, non veri volumetrici.
+La galassia resta un pinwheel regolare, non una spirale flocculenta. La collisione ha un pennacchio di particelle, non un'eruzione continua. Il buco nero ha archi lensati accennati.
 
-La galassia resta più regolare della spirale flocculenta del riferimento. Il pennacchio della collisione è una nuvola di particelle, non un'eruzione continua. Gli archi lensati del buco nero sono accennati, non pieni come nel riferimento.
+Le etichette dei pianeti sono nel file ASS a posizioni fisse, prese dal riferimento. I nostri pianeti si muovono su orbite diverse, quindi l'etichetta non sempre cade accanto al pianeta giusto. È un difetto noto, non ancora corretto.
 
-Il taglio a 33,25 s da noi è una transizione continua, quindi l'ingest legge i tagli a 26,75 s e 75,5 s. Il secondo shot è più chiaro del riferimento: luma 55,4 contro 43,2. Il primo shot è vicino: 75,0 contro 71,5.
+Il taglio a 33,25 s da noi è una transizione continua, e il grado più morbido ha fatto sparire anche il taglio a 26,75 s dall'ingest. Resta quello del loop a 75,5 s.
 
-I titoli sono disegnati con `libass` sull'ASS. Il riferimento ha la stessa impostazione, con la scritta SPACETIME fissa in alto.
-
-La musica del riferimento non è riusata. La nostra traccia è la sintesi deterministica di `--score`, continua come quella originale ma con timbro diverso.
+La musica del riferimento non è riusata. La nostra traccia è la sintesi deterministica di `--score`.
 
 ## Difetto del motore trovato dal benchmark
 
 Le sfere disegnate da `Scene::ball` erano bucherellate: una sola triangolazione per quad e una degenere nella metà bassa lasciavano diamanti vuoti, visibili sul sole come macchie scure casuali. Il benchmark ha forzato la diagnosi, con ingrandimento del fotogramma. La sfera ora emette due triangoli per quad su anelli fissi in stack, senza allocazioni, e due test in `src/scene.rs` verificano conteggio triangoli e area della superficie a 4 e a 8 segmenti. Tutti gli altri film beneficiano della correzione.
 
-## Criterio beta
+## Criterio
 
-La beta è ridichiarata con queste prove, tutte del 15 dicembre 2026 sul codice finale: render completo nativo senza errori in 71,9 secondi di GPU, SHA-256 `8e2e02f6` stabile su due render, ingest con tagli e palette misurati, tre fotogrammi confrontati col riferimento, `cargo fmt --check` pulito, `cargo clippy --all-targets` senza avvisi, `cargo test` a 81 verdi con GPU e 78 senza.
+La beta si dichiara quando il titolare dà un voto alto a un render completo. Il 15 dicembre il voto è 4 e la beta resta non dichiarata.
 
-Se una modifica futura cambia i tempi delle fasi, rompe il render completo, o fa cadere i test, questo documento va aggiornato con una nuova prova prima di ridichiarare la beta.
+Per salire oltre il 4 serve una nebbia volumetrica vera: foschia campionata lungo la vista, aloni che sommano luce senza coprire, materia con profondità. È un lavoro sul renderer, non un ritocco di palette.

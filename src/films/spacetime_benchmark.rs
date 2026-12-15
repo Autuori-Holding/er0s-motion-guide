@@ -360,7 +360,7 @@ fn draw_galaxy(
         vw,
         centre,
         0.16 * radius * (0.6 + 0.4 * vis),
-        mix_col(bg, 0xfff6e0, 0.70 * vis),
+        mix_col(bg, 0xfff6e0, 0.82 * vis),
         bg,
         10,
     );
@@ -500,12 +500,12 @@ const PEAKS: [f64; 5] = [0.55, 0.72, 0.95, 1.22, 2.25];
 
 fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     let b = h1(i);
-    let (r, ring) = if b < 0.32 {
+    let (r, ring) = if b < 0.62 {
         let k = (h2(i + 311) * PEAKS.len() as f64) as usize % PEAKS.len();
         let pk = PEAKS[k];
         let dr = (h3(i) - 0.5) * 0.16 * pk;
         ((pk + dr).max(0.45), 1.0)
-    } else if b < 0.90 {
+    } else if b < 0.94 {
         let u = h2(i + 777);
         (0.62 + 4.2 * u.powf(1.65), 0.0)
     } else {
@@ -549,7 +549,7 @@ fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     let y = (h3(i) - 0.5) * 2.0 * thick;
     let pos = v(a.cos() * rr, y, a.sin() * rr);
     let size = if ring > 0.5 {
-        0.0062 + 0.0055 * h3(i + 91)
+        0.0190 + 0.0120 * h3(i + 91)
     } else if spiral > 0.3 {
         0.006 + 0.009 * h2(i + 5200)
     } else {
@@ -579,9 +579,9 @@ fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
         0x7b97bd
     };
     let shade = if ring > 0.5 {
-        0.72 + 0.28 * h2(i + 71)
+        0.92 + 0.08 * h2(i + 71)
     } else {
-        0.45 + 0.55 * h2(i + 71).powf(0.7)
+        0.14 + 0.26 * h2(i + 71).powf(0.7)
     };
     (pos, size, dim_col(base, shade))
 }
@@ -1364,9 +1364,18 @@ fn draw_sun(s: &mut Scene, vw: &View, pos: V, t: f64, vis: f64, scale_r: f64, ga
             40,
         );
     }
+    // Emissive body: flat discs, never shaded like a planet.
     s.group = LEAD;
-    ball_at(s, pos, r.max(0.002), un(0xffd9a0), 30);
-    ball_at(s, pos, (r * 0.60).max(0.0015), un(0xfffdf6), 26);
+    disc(s, vw, pos, r * 1.10, r * 1.10, un(0xffd9a0), 40);
+    disc(
+        s,
+        vw,
+        pos,
+        (r * 0.62).max(0.0015),
+        (r * 0.62).max(0.0015),
+        un(0xfffdf6),
+        36,
+    );
 }
 
 pub fn stage(s: &mut Scene, t: &mut Beat) {
@@ -1400,7 +1409,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         s.camera(eye, look, lens);
         let warm = smooth(0.0, 5.0, vt);
         let high = mix_col(0x02040a, 0x04060d, warm);
-        let low = mix_col(0x3f4a5e, 0x3d485a, warm);
+        let low = mix_col(0x333e52, 0x323d50, warm);
         s.high = rgb(high);
         s.low = rgb(low);
         s.far_fog = mix(34.0, 30.0, warm);
@@ -1569,7 +1578,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     let bg = low;
 
     let line_vis = if vt < 72.2 {
-        (0.135 + 0.04 * smooth(33.25, 42.0, vt) - 0.05 * bh_deep).max(0.070)
+        (0.105 + 0.03 * smooth(33.25, 42.0, vt) - 0.04 * bh_deep).max(0.055)
     } else {
         0.28 * (1.0 - smooth(74.2, 75.5, vt))
     };
@@ -1830,7 +1839,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             &vw,
             centre,
             vt,
-            2.15 * (0.80 + 0.20 * smooth(40.4, 43.2, vt)) * (1.0 + 0.16 * smooth(44.0, 55.0, vt)),
+            1.90 * (0.82 + 0.18 * smooth(40.4, 43.2, vt)) * (1.0 + 0.14 * smooth(44.0, 55.0, vt)),
             gal,
             bg,
             1.0,
