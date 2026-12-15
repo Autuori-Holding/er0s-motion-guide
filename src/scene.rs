@@ -135,27 +135,29 @@ impl Scene {
     pub fn ball(&mut self, t: Frame, p: V, size: V, col: u32, r: Basis, n: i32) {
         let t = t.at(p, r);
         let n = n.clamp(4, 32) as usize;
-        let mut ring = [O; 33];
+        // Latitude rings from the south pole to the north pole. Every band
+        // is two triangles per quad: the old code emitted one triangle per
+        // quad (and a degenerate one in the lower half), which left diamond
+        // holes all over the sphere. Fixed-size stack rings (n <= 32) keep
+        // particle-heavy scenes allocation-free.
+        let mut rings = [[O; 32]; 17];
         for j in 0..=n / 2 {
             let a = PI * (j as f64 / (n / 2) as f64 - 0.5);
-            let points: Vec<V> = (0..=n)
-                .map(|i| {
-                    let b = 2.0 * PI * i as f64 / n as f64;
-                    t.apply(v(a.cos() * b.sin(), a.sin(), a.cos() * b.cos()).times(size))
-                })
-                .collect();
-            if j > 0 {
-                for (pair, prev_pair) in points.windows(2).zip(ring[..=n].windows(2)) {
-                    let (prev, q) = (pair[0], pair[1]);
-                    if j > 1 {
-                        self.tri(prev, prev_pair[1], q, col);
-                    }
-                    if j < n / 2 {
-                        self.tri(prev, q, pair[0], col);
-                    }
-                }
+            for i in 0..n {
+                let b = 2.0 * PI * i as f64 / n as f64;
+                rings[j][i] = t.apply(v(a.cos() * b.sin(), a.sin(), a.cos() * b.cos()).times(size));
             }
-            ring[..=n].copy_from_slice(&points);
+        }
+        for j in 0..n / 2 {
+            for i in 0..n {
+                let i2 = (i + 1) % n;
+                let a = rings[j][i];
+                let b = rings[j][i2];
+                let c = rings[j + 1][i2];
+                let d = rings[j + 1][i];
+                self.tri(d, c, b, col);
+                self.tri(d, b, a, col);
+            }
         }
     }
 
@@ -164,5 +166,46 @@ impl Scene {
     #[allow(clippy::too_many_arguments)]
     pub fn beam(&mut self, f: Frame, a: V, b: V, r: f64, s: f64, k: u32, n: i32, d: f64) {
         self.tube(f.apply(a), f.apply(b), r, s, k, n, d);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ball_is_watertight() {
+        let mut s = Scene::new(false);
+        s.ball(
+            Frame::default(),
+            O,
+            v(1.0, 1.0, 1.0),
+            0xff0000,
+            Basis::default(),
+            8,
+        );
+        // 4 latitude bands x 8 segments x 2 triangles per quad.
+        assert_eq!(s.triangles.len(), 64);
+        let area: f64 = s
+            .triangles
+            .iter()
+            .map(|f| (f.b - f.a).cross(f.c - f.a).len() * 0.5)
+            .sum();
+        // Inscribed polyhedron area is just under the sphere's 4*pi.
+        assert!(area > 10.0 && area < 12.6, "area {area}");
+    }
+
+    #[test]
+    fn ball_at_min_segments_still_draws() {
+        let mut s = Scene::new(false);
+        s.ball(
+            Frame::default(),
+            O,
+            v(1.0, 1.0, 1.0),
+            0xff0000,
+            Basis::default(),
+            4,
+        );
+        assert_eq!(s.triangles.len(), 16);
     }
 }
