@@ -5,8 +5,34 @@
     {
       "nome": "cargo-test",
       "quando": "\\.rs$",
-      "comando": ["cargo", "test", "--offline", "--no-default-features"],
+      "comando": [
+        "cargo",
+        "test",
+        "--offline",
+        "--no-default-features"
+      ],
       "secondi": 900
+    },
+    {
+      "nome": "python-syntax",
+      "quando": "\\.py$",
+      "comando": [
+        "python3",
+        "-m",
+        "py_compile",
+        "{files}"
+      ],
+      "secondi": 60
+    },
+    {
+      "nome": "shell-syntax",
+      "quando": "\\.sh$",
+      "comando": [
+        "bash",
+        "-n",
+        "{files}"
+      ],
+      "secondi": 60
     }
   ],
   "sandbox": {
