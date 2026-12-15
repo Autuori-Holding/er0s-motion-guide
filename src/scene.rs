@@ -141,11 +141,11 @@ impl Scene {
         // holes all over the sphere. Fixed-size stack rings (n <= 32) keep
         // particle-heavy scenes allocation-free.
         let mut rings = [[O; 32]; 17];
-        for j in 0..=n / 2 {
+        for (j, row) in rings.iter_mut().enumerate().take(n / 2 + 1) {
             let a = PI * (j as f64 / (n / 2) as f64 - 0.5);
-            for i in 0..n {
+            for (i, slot) in row.iter_mut().enumerate().take(n) {
                 let b = 2.0 * PI * i as f64 / n as f64;
-                rings[j][i] = t.apply(v(a.cos() * b.sin(), a.sin(), a.cos() * b.cos()).times(size));
+                *slot = t.apply(v(a.cos() * b.sin(), a.sin(), a.cos() * b.cos()).times(size));
             }
         }
         for j in 0..n / 2 {

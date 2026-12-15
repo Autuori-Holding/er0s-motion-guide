@@ -191,7 +191,7 @@ pub(crate) fn run() -> Result<(), String> {
             Some(_) => s,
             None => {
                 return Err(format!(
-                    "Unknown style '{s}' (warm, noir, pop, soft, poster, blueprint)"
+                    "Unknown style '{s}' (warm, noir, pop, soft, poster, blueprint, cosmic)"
                 ));
             }
         }),

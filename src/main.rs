@@ -145,11 +145,12 @@ mod tests {
     fn sculta_beside_uses_exe_folder() {
         let p = sculta_beside(Path::new("/opt/guide/er0s-motion-guide"));
         assert_eq!(p.parent(), Some(Path::new("/opt/guide")));
-        assert!(p
-            .file_name()
-            .unwrap()
-            .to_string_lossy()
-            .starts_with("sculta"));
+        assert!(
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("sculta")
+        );
     }
 
     #[test]
@@ -299,6 +300,7 @@ mod tests {
         assert!(style_vf("noir").is_some());
         assert!(style_vf("poster").is_some());
         assert!(style_vf("blueprint").is_some());
+        assert!(style_vf("cosmic").is_some());
         assert!(style_vf("bogus").is_none());
         assert_eq!(escape_subtitles_path("C:\\caps\\a.srt"), "C\\:/caps/a.srt");
     }
@@ -322,13 +324,17 @@ mod tests {
         let clean = readcheck_flags(&[0.25, 0.25, 0.75, 0.75], true, true, true, 48, 24);
         assert!(clean.is_empty(), "{clean:?}");
         let clipped = readcheck_flags(&[-0.05, 0.2, 0.9, 0.8], false, true, true, 48, 24);
-        assert!(clipped.contains(&"subject-clipped".to_string()), "{clipped:?}");
+        assert!(
+            clipped.contains(&"subject-clipped".to_string()),
+            "{clipped:?}"
+        );
         let unsafe_zone = readcheck_flags(&[0.3, 0.02, 0.7, 0.5], true, true, true, 48, 24);
         assert!(
             unsafe_zone.contains(&"subject-in-unsafe-zone".to_string()),
             "{unsafe_zone:?}"
         );
-        let long_static = readcheck_flags(&[0.25, 0.25, 0.75, 0.75], false, true, false, 24 * 6, 24);
+        let long_static =
+            readcheck_flags(&[0.25, 0.25, 0.75, 0.75], false, true, false, 24 * 6, 24);
         assert!(
             long_static.contains(&"long-static-shot".to_string()),
             "{long_static:?}"

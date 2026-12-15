@@ -12,6 +12,13 @@ pub(crate) fn style_vf(name: &str) -> Option<&'static str> {
         "soft" => Some("eq=saturation=0.92:contrast=0.94:gamma=1.08"),
         "poster" => Some("elbg=l=8:n=1:seed=7"),
         "blueprint" => Some("eq=saturation=0.15:contrast=1.20,negate"),
+        "cosmic" => Some(
+            "format=gbrp,split=3[base][b1][b2];\
+             [b1]curves=all='0/0 0.35/0.04 0.70/0.72 1/1',gblur=sigma=5[bl1];\
+             [b2]curves=all='0/0 0.45/0.02 0.80/0.75 1/1',gblur=sigma=18[bl2];\
+             [base][bl1]blend=all_mode=screen:all_opacity=0.42[x];\
+             [x][bl2]blend=all_mode=screen:all_opacity=0.38,vignette=PI/8,noise=alls=2:allf=t,format=rgb24",
+        ),
         _ => None,
     }
 }
