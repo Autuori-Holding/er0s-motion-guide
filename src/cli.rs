@@ -67,6 +67,10 @@ pub(crate) fn run() -> Result<(), String> {
     let mut ingest_path: Option<String> = None;
     let mut ingest_as: Option<String> = None;
     let mut scene_threshold: f64 = 0.4;
+    let (mut dry_run, mut storyboard_flag) = (false, false);
+    let mut storyboard_dir: Option<String> = None;
+    let mut video_md: Option<String> = None;
+    let (mut tiles_start, mut tiles_end, mut tiles_every) = (None::<f64>, None::<f64>, None::<f64>);
     let mut compare: Option<String> = None;
     let mut map_path: Option<String> = None;
     let (mut burnin, mut score_flag, mut shot_packs, mut contact_sheet) =
@@ -136,6 +140,27 @@ pub(crate) fn run() -> Result<(), String> {
                 }
                 scene_threshold = v;
             }
+            "--dry-run" => dry_run = true,
+            "--storyboard" => storyboard_flag = true,
+            "--storyboard-dir" => storyboard_dir = Some(val("--storyboard-dir")?),
+            "--video-md" => video_md = Some(val("--video-md")?),
+            "--tiles-start" => {
+                tiles_start = Some(
+                    val("--tiles-start")?
+                        .parse()
+                        .map_err(|_| "Bad --tiles-start")?,
+                )
+            }
+            "--tiles-end" => {
+                tiles_end = Some(val("--tiles-end")?.parse().map_err(|_| "Bad --tiles-end")?)
+            }
+            "--tiles-every" => {
+                tiles_every = Some(
+                    val("--tiles-every")?
+                        .parse()
+                        .map_err(|_| "Bad --tiles-every")?,
+                )
+            }
             "--reproduce" => reproduce_path = Some(val("--reproduce")?),
             "--from-ir" => from_ir_path = Some(val("--from-ir")?),
             "--rounds" => {
@@ -164,7 +189,11 @@ pub(crate) fn run() -> Result<(), String> {
     let active_style: Option<&str> = match style.as_deref() {
         Some(s) => Some(match style_vf(s) {
             Some(_) => s,
-            None => return Err(format!("Unknown style '{s}' (warm, noir, pop, soft)")),
+            None => {
+                return Err(format!(
+                    "Unknown style '{s}' (warm, noir, pop, soft, poster, blueprint)"
+                ));
+            }
         }),
         None if grade => Some("warm"),
         None => None,
@@ -172,13 +201,50 @@ pub(crate) fn run() -> Result<(), String> {
     if mcp_mode {
         return run_mcp(all);
     }
+    let ingest_extras = dry_run
+        || storyboard_flag
+        || storyboard_dir.is_some()
+        || video_md.is_some()
+        || tiles_start.is_some()
+        || tiles_end.is_some()
+        || tiles_every.is_some();
+    if ingest_extras && ingest_path.is_none() {
+        return Err("--dry-run, --storyboard, --video-md and --tiles-* need --ingest".into());
+    }
+    let tiles: Option<(f64, f64, f64)> = match (tiles_start, tiles_end) {
+        (Some(a), Some(b)) => {
+            let every = tiles_every.unwrap_or(0.5);
+            if a < 0.0 || b <= a || every < 0.05 {
+                return Err(
+                    "--tiles needs 0 <= --tiles-start < --tiles-end and --tiles-every >= 0.05"
+                        .into(),
+                );
+            }
+            Some((a, b, every))
+        }
+        (None, None) if tiles_every.is_none() => None,
+        _ => return Err("--tiles-start and --tiles-end go together".into()),
+    };
     if let Some(video) = &ingest_path {
         if name.is_some() {
             return Err("--ingest does not take a film name; use --as <template-name>".into());
         }
-        let (report, path) = ingest_video(video, ingest_as.as_deref(), scene_threshold)?;
+        let opts = IngestOpts {
+            name: ingest_as.as_deref(),
+            threshold: scene_threshold,
+            dry_run,
+            storyboard: storyboard_flag || storyboard_dir.is_some() || tiles.is_some(),
+            storyboard_dir: storyboard_dir.as_deref(),
+            tiles,
+            video_md: video_md.as_deref(),
+        };
+        let (report, path) = ingest_video_opts(video, &opts)?;
         println!("{report}");
-        eprintln!("Template: {path}");
+        if path.is_empty() {
+            eprintln!("Dry run: template not written.");
+        } else {
+            eprintln!("Template: {path}");
+        }
         return Ok(());
     }
     if let Some(video) = &reproduce_path {

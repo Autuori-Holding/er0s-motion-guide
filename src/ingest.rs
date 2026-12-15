@@ -26,6 +26,14 @@ pub(crate) struct ShotAnalysis {
     pub(crate) qa: Vec<String>,
 }
 
+#[derive(Clone, Debug, Default)]
+pub(crate) struct AudioReport {
+    pub(crate) present: bool,
+    pub(crate) mean_db: Option<f64>,
+    pub(crate) max_db: Option<f64>,
+    pub(crate) silence: Vec<(f64, f64)>,
+}
+
 pub(crate) struct IngestReport {
     pub(crate) fps: f64,
     pub(crate) width: u32,
@@ -33,6 +41,7 @@ pub(crate) struct IngestReport {
     pub(crate) duration_s: f64,
     pub(crate) cuts_s: Vec<f64>,
     pub(crate) shots: Vec<ShotAnalysis>,
+    pub(crate) audio: AudioReport,
 }
 
 pub(crate) fn probe_video(path: &str) -> Result<(f64, u32, u32, f64), String> {
@@ -64,11 +73,7 @@ pub(crate) fn probe_video(path: &str) -> Result<(f64, u32, u32, f64), String> {
         let mut it = s.split('/');
         let num: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(0.0);
         let den: f64 = it.next().and_then(|x| x.parse().ok()).unwrap_or(1.0);
-        if den > 0.0 {
-            num / den
-        } else {
-            0.0
-        }
+        if den > 0.0 { num / den } else { 0.0 }
     };
     let mut fps = parse_rate("avg_frame_rate");
     if fps <= 0.0 {
@@ -417,10 +422,18 @@ pub(crate) fn analyze_video(path: &str, threshold: f64) -> Result<IngestReport, 
         duration_s: dur,
         cuts_s: cuts,
         shots,
+        audio: analyze_audio(path),
     })
 }
 
-pub(crate) fn report_json(source: &str, r: &IngestReport, template: &str, ir_path: &str) -> String {
+pub(crate) fn report_json(
+    source: &str,
+    r: &IngestReport,
+    template: &str,
+    ir_path: &str,
+    dry_run: bool,
+    storyboard_dir: &str,
+) -> String {
     use serde_json::json;
     let shots: Vec<serde_json::Value> = r
         .shots
@@ -442,15 +455,24 @@ pub(crate) fn report_json(source: &str, r: &IngestReport, template: &str, ir_pat
             })
         })
         .collect();
+    let audio = json!({
+        "present": r.audio.present,
+        "mean_db": r.audio.mean_db.map(round2),
+        "max_db": r.audio.max_db.map(round2),
+        "silence": r.audio.silence.iter().map(|(a, b)| json!([round2(*a), round2(*b)])).collect::<Vec<_>>(),
+    });
     let v = json!({
         "source": source,
         "template": template,
         "ir": ir_path,
+        "dry_run": dry_run,
+        "storyboard": storyboard_dir,
         "duration_s": round2(r.duration_s),
         "fps": round2(r.fps),
         "width": r.width,
         "height": r.height,
         "cuts_s": r.cuts_s.iter().map(|c| round2(*c)).collect::<Vec<_>>(),
+        "audio": audio,
         "shots": shots,
     });
     format!(
@@ -489,13 +511,42 @@ pub(crate) fn template_stem(requested: Option<&str>, video_path: &str) -> Result
     film_name_stem(&candidate)
 }
 
+/// Options for ingest_video_opts. `dry_run` analyzes without writing the
+/// template or the IR. `storyboard` writes storyboard.png and per-shot
+/// strips under storyboard_dir (default renders/ingest-<stem>/). `tiles`
+/// is (start_s, end_s, every_s) for a dense frame grid over one interval.
+#[derive(Clone, Debug)]
+pub(crate) struct IngestOpts<'a> {
+    pub(crate) name: Option<&'a str>,
+    pub(crate) threshold: f64,
+    pub(crate) dry_run: bool,
+    pub(crate) storyboard: bool,
+    pub(crate) storyboard_dir: Option<&'a str>,
+    pub(crate) tiles: Option<(f64, f64, f64)>,
+    pub(crate) video_md: Option<&'a str>,
+}
+
+impl<'a> IngestOpts<'a> {
+    pub(crate) fn new(name: Option<&'a str>, threshold: f64) -> Self {
+        IngestOpts {
+            name,
+            threshold,
+            dry_run: false,
+            storyboard: false,
+            storyboard_dir: None,
+            tiles: None,
+            video_md: None,
+        }
+    }
+}
+
 /// Analyze an example video and write a reusable film template for it.
-/// Returns (report JSON, template path). The template renders immediately;
-/// camera positions are tuned starting points, not a copy of the source look.
-pub(crate) fn ingest_video(
+/// Returns (report JSON, template path), with an empty path on dry runs.
+/// The template renders immediately; camera positions are tuned starting
+/// points, not a copy of the source look.
+pub(crate) fn ingest_video_opts(
     video: &str,
-    requested: Option<&str>,
-    threshold: f64,
+    opts: &IngestOpts,
 ) -> Result<(String, String), String> {
     if !Path::new(video).is_file() {
         return Err(format!("Video file not found: {video}"));
@@ -507,15 +558,47 @@ pub(crate) fn ingest_video(
     if !dir.is_dir() {
         return Err("Run --ingest from the project root (the folder with Cargo.toml)".into());
     }
-    let stem = template_stem(requested, video)?;
+    let stem = template_stem(opts.name, video)?;
     let file = dir.join(format!("{stem}.rs"));
     let ir_file = dir.join(format!("{stem}.ir.json"));
-    if file.exists() || ir_file.exists() {
+    if !opts.dry_run && (file.exists() || ir_file.exists()) {
         return Err(format!(
             "Template '{stem}' already exists. Pick a new name with --as."
         ));
     }
-    let report = analyze_video(video, threshold)?;
+    let report = analyze_video(video, opts.threshold)?;
+    let board_dir = if opts.storyboard || opts.tiles.is_some() {
+        let d = match opts.storyboard_dir {
+            Some(p) => PathBuf::from(p),
+            None => Path::new("renders").join(format!("ingest-{stem}")),
+        };
+        write_storyboard(video, &report, &d, opts.tiles)?;
+        d
+    } else {
+        PathBuf::new()
+    };
+    if let Some(md_path) = opts.video_md {
+        let template_label = if opts.dry_run {
+            "(dry run, no template written)".to_string()
+        } else {
+            file.display().to_string()
+        };
+        fs::write(md_path, video_md_report(video, &report, &template_label))
+            .map_err(|e| e.to_string())?;
+    }
+    if opts.dry_run {
+        return Ok((
+            report_json(
+                video,
+                &report,
+                "",
+                "",
+                true,
+                &board_dir.display().to_string(),
+            ),
+            String::new(),
+        ));
+    }
     let ir = ir::ir_from_report(&stem, video, &report);
     let ir_text = format!(
         "{}\n",
@@ -532,9 +615,19 @@ pub(crate) fn ingest_video(
             &report,
             &file.display().to_string(),
             &ir_file.display().to_string(),
+            false,
+            &board_dir.display().to_string(),
         ),
         file.display().to_string(),
     ))
+}
+
+pub(crate) fn ingest_video(
+    video: &str,
+    requested: Option<&str>,
+    threshold: f64,
+) -> Result<(String, String), String> {
+    ingest_video_opts(video, &IngestOpts::new(requested, threshold))
 }
 
 pub(crate) fn write_template_from_ir(
@@ -600,4 +693,314 @@ pub(crate) fn detect_black_ranges(path: &str) -> Vec<(f64, f64)> {
         Ok(o) => parse_blackdetect(&String::from_utf8_lossy(&o.stderr)),
         Err(_) => Vec::new(),
     }
+}
+
+/// True when ffprobe reports at least one audio stream.
+pub(crate) fn has_audio_stream(path: &str) -> bool {
+    let out = Command::new("ffprobe")
+        .args([
+            "-v",
+            "error",
+            "-show_streams",
+            "-select_streams",
+            "a",
+            "-of",
+            "json",
+            path,
+        ])
+        .output();
+    match out {
+        Ok(o) => {
+            let v: serde_json::Value =
+                serde_json::from_str(&String::from_utf8_lossy(&o.stdout)).unwrap_or_default();
+            v["streams"].as_array().is_some_and(|a| !a.is_empty())
+        }
+        Err(_) => false,
+    }
+}
+
+pub(crate) fn parse_volumedetect(text: &str) -> (Option<f64>, Option<f64>) {
+    let grab = |key: &str| -> Option<f64> {
+        text.lines().find_map(|l| {
+            let i = l.find(key)?;
+            l[i + key.len()..]
+                .split_whitespace()
+                .next()?
+                .parse::<f64>()
+                .ok()
+        })
+    };
+    (grab("mean_volume:"), grab("max_volume:"))
+}
+
+pub(crate) fn parse_silencedetect(text: &str) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let mut pending: Option<f64> = None;
+    for l in text.lines() {
+        if let Some(i) = l.find("silence_start:") {
+            if let Some(v) = l[i + 14..]
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<f64>().ok())
+            {
+                pending = Some(v);
+            }
+        } else if let Some(i) = l.find("silence_end:") {
+            if let (Some(s), Some(v)) = (
+                pending.take(),
+                l[i + 12..]
+                    .split_whitespace()
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok()),
+            ) {
+                out.push((s, v));
+            }
+        }
+    }
+    out
+}
+
+/// Loudness and silence intervals for the audio track, in one ffmpeg pass.
+/// A video without an audio stream reports present=false and no measures.
+pub(crate) fn analyze_audio(path: &str) -> AudioReport {
+    if !has_audio_stream(path) {
+        return AudioReport::default();
+    }
+    let out = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "info",
+            "-i",
+            path,
+            "-af",
+            "volumedetect,silencedetect=noise=-50dB:d=0.5",
+            "-f",
+            "null",
+            "-",
+        ])
+        .output();
+    match out {
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stderr).to_string();
+            let (mean_db, max_db) = parse_volumedetect(&text);
+            AudioReport {
+                present: true,
+                mean_db,
+                max_db,
+                silence: parse_silencedetect(&text),
+            }
+        }
+        Err(_) => AudioReport {
+            present: true,
+            ..AudioReport::default()
+        },
+    }
+}
+
+/// Compose equally sized RGB tiles into one grid buffer with a dark gap.
+/// Frames are (bytes, height); every frame shares the same width.
+pub(crate) fn tile_frames(
+    frames: &[(Vec<u8>, u32)],
+    tile_w: u32,
+    cols: usize,
+    gap: u32,
+) -> Vec<u8> {
+    let cols = cols.max(1);
+    let tile_h = frames.first().map(|f| f.1).unwrap_or(0);
+    let rows = frames.len().div_ceil(cols).max(1);
+    let w = cols as u32 * tile_w + (cols as u32 + 1) * gap;
+    let h = rows as u32 * tile_h + (rows as u32 + 1) * gap;
+    let mut out = vec![24u8; w as usize * h as usize * 3];
+    for (i, (bytes, fh)) in frames.iter().enumerate() {
+        let cx = gap + (i % cols) as u32 * (tile_w + gap);
+        let cy = gap + (i / cols) as u32 * (tile_h + gap);
+        let hh = (*fh).min(tile_h);
+        for y in 0..hh {
+            let src = y as usize * tile_w as usize * 3;
+            let dst = ((cy + y) * w + cx) as usize * 3;
+            let n = (tile_w as usize * 3).min(bytes.len().saturating_sub(src));
+            if n > 0 && dst + n <= out.len() {
+                out[dst..dst + n].copy_from_slice(&bytes[src..src + n]);
+            }
+        }
+    }
+    out
+}
+
+/// Encode one raw RGB24 buffer as a PNG through ffmpeg (no image crate).
+pub(crate) fn encode_png_from_rgb(rgb: &[u8], w: u32, h: u32, out: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-v",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgb24",
+            "-s",
+            &format!("{w}x{h}"),
+            "-i",
+            "-",
+            "-frames:v",
+            "1",
+            out.to_str().ok_or("storyboard path is not valid UTF-8")?,
+        ])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("could not run ffmpeg: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin
+            .write_all(rgb)
+            .map_err(|e| format!("could not write frame to ffmpeg: {e}"))?;
+    }
+    let st = child.wait().map_err(|e| e.to_string())?;
+    if !st.success() {
+        return Err(format!("ffmpeg could not encode {}", out.display()));
+    }
+    Ok(())
+}
+
+/// Write storyboard.png (one mid frame per shot), shots/shot_NNN.png (first,
+/// middle and last frame of each shot) and, on request, tiles.png (a dense
+/// grid over one interval). Returns the directory as a string.
+pub(crate) fn write_storyboard(
+    path: &str,
+    report: &IngestReport,
+    out_dir: &Path,
+    tiles: Option<(f64, f64, f64)>,
+) -> Result<String, String> {
+    let shots_dir = out_dir.join("shots");
+    fs::create_dir_all(&shots_dir).map_err(|e| e.to_string())?;
+    let tile_w = 320u32;
+    let last_t = (report.duration_s - 1.0 / report.fps.max(1.0) - 0.01).max(0.0);
+    let ct = |x: f64| x.clamp(0.0, last_t);
+    let mut mids: Vec<(Vec<u8>, u32)> = Vec::new();
+    for s in &report.shots {
+        let span = (s.end_s - s.start_s).max(0.02);
+        let mut strip: Vec<(Vec<u8>, u32)> = Vec::new();
+        for fr in [0.05, 0.5, 0.95] {
+            strip.push(grab_frame(
+                path,
+                ct(s.start_s + span * fr),
+                tile_w,
+                report.width,
+                report.height,
+                "rgb24",
+            )?);
+        }
+        let strip_rgb = tile_frames(&strip, tile_w, 3, 4);
+        let strip_h = strip.first().map(|f| f.1).unwrap_or(0);
+        let strip_w = 3 * tile_w + 4 * 4;
+        encode_png_from_rgb(
+            &strip_rgb,
+            strip_w,
+            strip_h + 2 * 4,
+            &shots_dir.join(format!("shot_{:03}.png", s.index)),
+        )?;
+        mids.push(strip[1].clone());
+    }
+    let cols = (mids.len() as f64).sqrt().ceil().max(1.0) as usize;
+    let board_rgb = tile_frames(&mids, tile_w, cols, 6);
+    let mid_h = mids.first().map(|f| f.1).unwrap_or(0);
+    let rows = mids.len().div_ceil(cols).max(1);
+    let board_w = cols as u32 * tile_w + (cols as u32 + 1) * 6;
+    let board_h = rows as u32 * mid_h + (rows as u32 + 1) * 6;
+    encode_png_from_rgb(
+        &board_rgb,
+        board_w,
+        board_h,
+        &out_dir.join("storyboard.png"),
+    )?;
+    if let Some((a, b, every)) = tiles {
+        let mut frames: Vec<(Vec<u8>, u32)> = Vec::new();
+        let mut t = a;
+        while t <= b && frames.len() < 64 {
+            frames.push(grab_frame(
+                path,
+                ct(t),
+                tile_w,
+                report.width,
+                report.height,
+                "rgb24",
+            )?);
+            t += every;
+        }
+        if frames.is_empty() {
+            return Err("tiles interval produced no frames".into());
+        }
+        let tiles_rgb = tile_frames(&frames, tile_w, 4, 6);
+        let fh = frames.first().map(|f| f.1).unwrap_or(0);
+        let trows = frames.len().div_ceil(4).max(1) as u32;
+        encode_png_from_rgb(
+            &tiles_rgb,
+            4 * tile_w + 5 * 6,
+            trows * fh + (trows + 1) * 6,
+            &out_dir.join("tiles.png"),
+        )?;
+    }
+    Ok(out_dir.display().to_string())
+}
+
+/// Open VIDEO.md scaffold for a reference video: measured facts first, then
+/// per-shot prompt slots for an agent to fill from the storyboard strips.
+pub(crate) fn video_md_report(source: &str, r: &IngestReport, template: &str) -> String {
+    let mut s = String::new();
+    s.push_str(&format!("# VIDEO.md - {source}\n\n"));
+    s.push_str(&format!("Source: `{source}`\n\n"));
+    s.push_str(&format!("Template: `{template}`\n\n"));
+    s.push_str(&format!(
+        "- duration: {:.2} s\n- fps: {:.2}\n- size: {}x{}\n- cuts: {}\n",
+        r.duration_s,
+        r.fps,
+        r.width,
+        r.height,
+        r.cuts_s.len()
+    ));
+    s.push_str("\n## Audio\n\n");
+    if r.audio.present {
+        let mean = r
+            .audio
+            .mean_db
+            .map(|v| format!("{v:.1} dB"))
+            .unwrap_or_else(|| "unknown".into());
+        let max = r
+            .audio
+            .max_db
+            .map(|v| format!("{v:.1} dB"))
+            .unwrap_or_else(|| "unknown".into());
+        s.push_str(&format!("- mean volume: {mean}\n- max volume: {max}\n"));
+        if r.audio.silence.is_empty() {
+            s.push_str("- silence: none at -50 dB for 0.5 s or longer\n");
+        } else {
+            s.push_str("- silence intervals:\n");
+            for (a, b) in &r.audio.silence {
+                s.push_str(&format!("  - {a:.2} to {b:.2} s\n"));
+            }
+        }
+    } else {
+        s.push_str("- no audio stream\n");
+    }
+    s.push_str("\n## Shots\n");
+    for sh in &r.shots {
+        s.push_str(&format!(
+            "\n### Shot {} - {:.2} to {:.2} s ({} frames)\n\n",
+            sh.index, sh.start_s, sh.end_s, sh.frames
+        ));
+        s.push_str(&format!("- motion: {}\n", sh.motion_label));
+        s.push_str(&format!("- palette: {}\n", sh.palette.join(", ")));
+        s.push_str(&format!("- luma: {:.1}\n", sh.luma));
+        s.push_str(&format!("- subject estimates: {}\n", sh.subjects.len()));
+        if !sh.qa.is_empty() {
+            s.push_str(&format!("- qa: {}\n", sh.qa.join(", ")));
+        }
+        s.push_str("- image_prompt: TODO describe the first frame of this shot from shots/shot_");
+        s.push_str(&format!("{:03}.png (left strip frame)\n", sh.index));
+        s.push_str("- video_prompt: TODO describe the motion across the three strip frames\n");
+    }
+    s
 }

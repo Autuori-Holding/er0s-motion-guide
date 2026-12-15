@@ -57,9 +57,47 @@ pub(crate) struct ShotFacts {
     pub(crate) level: &'static str,
     pub(crate) distance_m: f64,
     pub(crate) subject_fill: f64,
+    /// Subject screen box in normalized frame coords [min_x, min_y, max_x, max_y].
+    pub(crate) subject_box: [f64; 4],
     pub(crate) subject_center: [f64; 3],
     pub(crate) groups: Vec<u32>,
     pub(crate) qa: Vec<String>,
+}
+
+/// Readcheck-style QA flags from the normalized subject box. The unsafe
+/// bands mirror safe_overlay in postfx.rs: top 6 percent, bottom from 87
+/// percent, right rail from 88 percent right and 45 percent down. Clipping
+/// and unsafe-zone flags apply only when a LEAD subject group defines the
+/// box; without one the box covers the whole scene and would always flag.
+pub(crate) fn readcheck_flags(
+    subject_box: &[f64; 4],
+    portrait: bool,
+    has_lead: bool,
+    moving: bool,
+    shot_frames: u32,
+    fps: u32,
+) -> Vec<String> {
+    let mut qa: Vec<String> = Vec::new();
+    if has_lead && subject_box[2] > subject_box[0] {
+        if subject_box[0] < -0.01
+            || subject_box[1] < -0.01
+            || subject_box[2] > 1.01
+            || subject_box[3] > 1.01
+        {
+            qa.push("subject-clipped".to_string());
+        }
+        if portrait
+            && (subject_box[1] < 0.06
+                || subject_box[3] > 0.87
+                || (subject_box[2] > 0.88 && subject_box[3] > 0.45))
+        {
+            qa.push("subject-in-unsafe-zone".to_string());
+        }
+    }
+    if !moving && fps > 0 && shot_frames > 5 * fps {
+        qa.push("long-static-shot".to_string());
+    }
+    qa
 }
 
 /// Per-shot facts read from the sampler itself: camera at the first and last
@@ -127,6 +165,45 @@ pub(crate) fn shot_facts(
         if faces0.len() > 4_000_000 {
             qa.push("heavy-frame".to_string());
         }
+        // Screen-space subject box (readcheck): project the subject faces with
+        // the same camera math as the rasteriser, then flag clipping, unsafe
+        // zones on portrait frames, and long static shots.
+        let mut bx0 = f64::INFINITY;
+        let mut by0 = f64::INFINITY;
+        let mut bx1 = f64::NEG_INFINITY;
+        let mut by1 = f64::NEG_INFINITY;
+        for f in &faces0 {
+            if !has_lead || f.group == scene::LEAD {
+                for p in [f.a, f.b, f.c] {
+                    let rel = p - cam0.eye;
+                    let cz = rel.dot(cam0.forward);
+                    if cz <= 0.05 {
+                        continue;
+                    }
+                    let sx = (fmt.w as f64 * 0.5 + rel.dot(cam0.right) * cam0.focal / cz)
+                        / fmt.w.max(1) as f64;
+                    let sy = (fmt.h as f64 * 0.5 - rel.dot(cam0.up) * cam0.focal / cz)
+                        / fmt.h.max(1) as f64;
+                    bx0 = bx0.min(sx);
+                    by0 = by0.min(sy);
+                    bx1 = bx1.max(sx);
+                    by1 = by1.max(sy);
+                }
+            }
+        }
+        let subject_box = if bx0.is_finite() {
+            [bx0, by0, bx1, by1]
+        } else {
+            [0.0; 4]
+        };
+        qa.extend(readcheck_flags(
+            &subject_box,
+            fmt.h > fmt.w,
+            has_lead,
+            moving,
+            shot.length,
+            film.fps,
+        ));
         out.push(ShotFacts {
             index: i + 1,
             title: shot.name.to_string(),
@@ -144,6 +221,7 @@ pub(crate) fn shot_facts(
             level: shotqa::classify_level(cam0.eye.y - centre[1]),
             distance_m: dist,
             subject_fill: fill,
+            subject_box,
             subject_center: centre,
             groups,
             qa,
@@ -183,6 +261,7 @@ pub(crate) fn facts_json(
                 "distance_m": round2(f.distance_m),
                 "focus_m": round2(f.distance_m),
                 "subject_fill_pct": round2(f.subject_fill * 100.0),
+                "subject_box": f.subject_box.iter().map(|v| (v * 1000.0).round() / 1000.0).collect::<Vec<_>>(),
                 "subject_center": [f.subject_center[0], f.subject_center[1], f.subject_center[2]],
                 "focal_mm_end": f.focal_mm_end.round(),
                 "qa": f.qa,

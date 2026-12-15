@@ -10,6 +10,8 @@ pub(crate) fn style_vf(name: &str) -> Option<&'static str> {
         "noir" => Some("eq=saturation=0.25:contrast=1.18,vignette=PI/4"),
         "pop" => Some("eq=saturation=1.55:contrast=1.08"),
         "soft" => Some("eq=saturation=0.92:contrast=0.94:gamma=1.08"),
+        "poster" => Some("elbg=l=8:n=1:seed=7"),
+        "blueprint" => Some("eq=saturation=0.15:contrast=1.20,negate"),
         _ => None,
     }
 }

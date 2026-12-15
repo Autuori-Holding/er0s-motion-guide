@@ -22,7 +22,7 @@ pub(crate) fn mcp_tools() -> serde_json::Value {
         }, "required": ["film"]}, "annotations": render_ann},
         {"name": "reproduce", "description": "End-to-end eyes loop: analyze an example video, generate a template, render it, diff against the source, and iterate (max rounds, early stop). Returns the JSON loop report.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}, "rounds": {"type": "integer"}}, "required": ["video"]}, "annotations": render_ann},
         {"name": "from_ir", "description": "Regenerate a film template from an IR JSON file written by ingest (optionally under a new name).", "inputSchema": {"type": "object", "properties": {"ir": {"type": "string"}, "name": {"type": "string"}}, "required": ["ir"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
-        {"name": "ingest_video", "description": "Analyze an example video (cuts, palette, camera motion) and write a reusable film template to src/films/. Returns the analysis report JSON.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}}, "required": ["video"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
+        {"name": "ingest_video", "description": "Analyze an example video (cuts, palette, camera motion, audio loudness and silence) and write a reusable film template to src/films/. dry_run analyzes without writing the template. storyboard also writes storyboard.png and per-shot strips. Optional video_md path writes a VIDEO.md scaffold. Returns the analysis report JSON.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}, "dry_run": {"type": "boolean"}, "storyboard": {"type": "boolean"}, "storyboard_dir": {"type": "string"}, "video_md": {"type": "string"}}, "required": ["video"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
         {"name": "describe_shot", "description": "Film-vocabulary description of one shot: size, view, level, lens, distance, focus and QA flags.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}}, "required": ["film"]}, "annotations": ro},
         {"name": "compare_films", "description": "Compare two films shot by shot (focal length, size, camera movement) as JSON with a diffs list.", "inputSchema": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}, "annotations": ro},
     ]})
@@ -141,9 +141,27 @@ pub(crate) fn mcp_call(
             if !(0.05..=0.95).contains(&threshold) {
                 return Err("threshold must be from 0.05 to 0.95".into());
             }
-            let (report, path) =
-                ingest_video(video, args.get("name").and_then(|v| v.as_str()), threshold)?;
-            Ok(format!("{report}\nTemplate: {path}"))
+            let opts = IngestOpts {
+                name: args.get("name").and_then(|v| v.as_str()),
+                threshold,
+                dry_run: args
+                    .get("dry_run")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                storyboard: args
+                    .get("storyboard")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
+                storyboard_dir: args.get("storyboard_dir").and_then(|v| v.as_str()),
+                tiles: None,
+                video_md: args.get("video_md").and_then(|v| v.as_str()),
+            };
+            let (report, path) = ingest_video_opts(video, &opts)?;
+            if path.is_empty() {
+                Ok(format!("{report}\nDry run: template not written."))
+            } else {
+                Ok(format!("{report}\nTemplate: {path}"))
+            }
         }
         "reproduce" => {
             let video = args

@@ -297,8 +297,83 @@ mod tests {
     fn style_and_subtitle_helpers() {
         assert!(style_vf("warm").is_some());
         assert!(style_vf("noir").is_some());
+        assert!(style_vf("poster").is_some());
+        assert!(style_vf("blueprint").is_some());
         assert!(style_vf("bogus").is_none());
         assert_eq!(escape_subtitles_path("C:\\caps\\a.srt"), "C\\:/caps/a.srt");
+    }
+
+    #[test]
+    fn audio_parsers_read_volumedetect_and_silence() {
+        let text = "[Parsed_volumedetect_0 @ 0x55] mean_volume: -18.4 dB\n\
+                    [Parsed_volumedetect_0 @ 0x55] max_volume: -3.1 dB\n\
+                    [Parsed_silencedetect_1 @ 0x66] silence_start: 1.25\n\
+                    [Parsed_silencedetect_1 @ 0x66] silence_end: 2.75 | silence_duration: 1.5\n\
+                    [Parsed_silencedetect_1 @ 0x66] silence_start: 4.0\n\
+                    [Parsed_silencedetect_1 @ 0x66] silence_end: 4.5 | silence_duration: 0.5\n";
+        assert_eq!(parse_volumedetect(text), (Some(-18.4), Some(-3.1)));
+        assert_eq!(parse_silencedetect(text), vec![(1.25, 2.75), (4.0, 4.5)]);
+        assert_eq!(parse_volumedetect("nothing here"), (None, None));
+        assert!(parse_silencedetect("nothing here").is_empty());
+    }
+
+    #[test]
+    fn readcheck_flags_cover_clip_unsafe_and_long_static() {
+        let clean = readcheck_flags(&[0.25, 0.25, 0.75, 0.75], true, true, true, 48, 24);
+        assert!(clean.is_empty(), "{clean:?}");
+        let clipped = readcheck_flags(&[-0.05, 0.2, 0.9, 0.8], false, true, true, 48, 24);
+        assert!(clipped.contains(&"subject-clipped".to_string()), "{clipped:?}");
+        let unsafe_zone = readcheck_flags(&[0.3, 0.02, 0.7, 0.5], true, true, true, 48, 24);
+        assert!(
+            unsafe_zone.contains(&"subject-in-unsafe-zone".to_string()),
+            "{unsafe_zone:?}"
+        );
+        let long_static = readcheck_flags(&[0.25, 0.25, 0.75, 0.75], false, true, false, 24 * 6, 24);
+        assert!(
+            long_static.contains(&"long-static-shot".to_string()),
+            "{long_static:?}"
+        );
+        let no_lead = readcheck_flags(&[-0.5, 0.0, 1.5, 1.0], true, false, true, 48, 24);
+        assert!(no_lead.is_empty(), "{no_lead:?}");
+    }
+
+    #[test]
+    fn video_md_report_carries_facts_and_prompt_slots() {
+        let shot = ShotAnalysis {
+            index: 1,
+            start_s: 0.0,
+            end_s: 4.0,
+            frames: 96,
+            palette: vec!["#112233".to_string()],
+            motion_label: "static, locked-off shot".to_string(),
+            pan_px_s: 0.0,
+            tilt_px_s: 0.0,
+            residual: 0.0,
+            luma: 80.0,
+            subjects: vec![],
+            qa: vec![],
+        };
+        let report = IngestReport {
+            fps: 24.0,
+            width: 640,
+            height: 360,
+            duration_s: 4.0,
+            cuts_s: vec![],
+            shots: vec![shot],
+            audio: AudioReport {
+                present: true,
+                mean_db: Some(-18.4),
+                max_db: Some(-3.1),
+                silence: vec![(1.25, 2.75)],
+            },
+        };
+        let md = video_md_report("ref.mp4", &report, "src/films/ref.rs");
+        assert!(md.contains("# VIDEO.md"), "{md}");
+        assert!(md.contains("Shot 1"), "{md}");
+        assert!(md.contains("image_prompt:"), "{md}");
+        assert!(md.contains("video_prompt:"), "{md}");
+        assert!(md.contains("-18.4 dB"), "{md}");
+        assert!(md.contains("1.25 to 2.75 s"), "{md}");
     }
 
     #[test]
@@ -320,6 +395,7 @@ mod tests {
             level: "eye level",
             distance_m: 5.0,
             subject_fill: 0.5,
+            subject_box: [0.25, 0.25, 0.75, 0.75],
             subject_center: [0.0, 1.0, 0.0],
             groups: vec![4],
             qa: vec![],
