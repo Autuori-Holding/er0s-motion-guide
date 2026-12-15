@@ -5,3 +5,4 @@ assets/*.obj
 dist/
 er0s-motion-guide-*.zip
 src/main.rs.pre-split
+__pycache__/
