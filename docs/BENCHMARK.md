@@ -38,7 +38,34 @@ cargo run --release -- spacetime-benchmark --size 360x640 --style cosmic \
     --out renders/spacetime-benchmark.mp4
 ```
 
-Uscita del secondo giro, 15 dicembre: 2306 fotogrammi a 30 fps, 360x640, 76,87 s, renderer GPU Vulkan su RTX 5060, libx264 più AAC, export in 65,5 s, 30.500.180 byte. SHA-256: `e26175a52c36c8b54c01f3a71732ca7fd134b9f55d8fa8ed2061fdf203b3b204`. Il render del primo giro, con SHA `8e2e02f6`, era risultato identico su due esecuzioni dello stesso codice.
+Uscita del quarto giro, 16 dicembre: 2306 fotogrammi a 30 fps, 360x640, 76,87 s, renderer GPU Vulkan su RTX 5060, libx264 più AAC, export in 64,6 s, 30.416.113 byte. SHA-256: `c9fe18576d32eea7fa3d04ff68dcff74bdee58dc8b0baf9bfc21fab69c1f4f1a`. I giri precedenti hanno SHA `229bfb4b`, `e26175a5` e `8e2e02f6`; il primo era risultato identico su due esecuzioni dello stesso codice.
+
+## Post-produzione e consegna
+
+Il render non è grezzo. `--style cosmic` fa, in quest'ordine: sfocatura di un pixel, contrasto, saturazione, bloom su due scale, vignetta, grana, nitidezza finale. I titoli sono bruciati da `libass` sull'ASS. La musica è la sintesi deterministica di `--score`, scritta anche in `renders/spacetime-benchmark.wav`; il mux è AAC mono a 44,1 kHz.
+
+I materiali di consegna stanno accanto al film:
+
+| Materiale | Percorso |
+| --- | --- |
+| Film finale | `renders/spacetime-benchmark.mp4` |
+| Colonna sonora | `renders/spacetime-benchmark.wav` |
+| Pack AI | `renders/spacetime-benchmark-ai-reference.zip` |
+| Mappa camera | `renders/post/spacetime-benchmark-map.svg` |
+| Timeline OTIO | `renders/post/spacetime-benchmark.otio` |
+| Stills e contact sheet | `renders/stills/` |
+
+Il pack contiene `reference.mp4` (offuscato di proposito), `prompt.txt`, `scene-facts.json` e `README.txt`. La timeline OTIO ha tre clip: Cloud to planets 802 frame, Collision 195, Orbits to black hole 1309.
+
+Comandi:
+
+```sh
+./target/release/er0s-motion-guide spacetime-benchmark --size 360x640 --style cosmic \
+    --subtitles assets/spacetime-benchmark.ass --score --out renders/spacetime-benchmark.mp4
+./target/release/er0s-motion-guide spacetime-benchmark --size 360x640 --style cosmic \
+    --pack --map renders/post/spacetime-benchmark-map.svg \
+    --otio renders/post/spacetime-benchmark.otio --stills --contact-sheet
+```
 
 L'ingest sulla nostra uscita legge un taglio, a 75,5 s, luma media 46,4, colore dominante `#091726`. Audio presente, medio -19,8 dB, massimo -10,2 dB, nessun silenzio.
 
@@ -62,13 +89,14 @@ L'ingest sulla nostra uscita legge un taglio, a 75,5 s, luma media 46,4, colore 
 | --- | --- | --- |
 | 14 s | `benchmark/ref-14s.png` | `benchmark/ours-14s.png` |
 | 30 s | `benchmark/ref-30s.png` | `benchmark/ours-30s.png` |
+| 47 s | `benchmark/ref-47s.png` | `benchmark/ours-47s.png` |
 | 63 s | `benchmark/ref-63s.png` | `benchmark/ours-63s.png` |
 
-A 14 s il titolo ha la stessa larghezza del riferimento e la scena è più morbida, ma gli anelli del disco non si leggono come nel riferimento. A 30 s il titolo coincide e il pennacchio parte dall'impatto, ma la Terra resta una sfera liscia. A 63 s il buco nero ha ombra e anello bianco, ma gli archi lensati sono solo accennati.
+A 14 s il titolo ha la stessa larghezza del riferimento e la scena è più morbida, ma gli anelli del disco non si leggono come nel riferimento. A 30 s il titolo coincide e il pennacchio parte dall'impatto, ma la Terra resta una sfera liscia. A 47 s la galassia ha quattro bracci fini e un disco diffuso, ma resta più regolare e più fredda del riferimento. A 63 s il buco nero ha ombra e anello bianco, ma gli archi lensati sono solo accennati.
 
 ## Differenze note, dichiarate
 
-La galassia resta un pinwheel regolare, non una spirale flocculenta. La collisione ha un pennacchio di particelle, non un'eruzione continua. Il buco nero ha archi lensati accennati.
+La galassia resta a quattro bracci regolari, con nucleo più piccolo e freddo del riferimento, che ha una spirale più ampia e flocculenta. A 47 s il riferimento mostra l'etichetta OBSERVED accanto agli archi, la nostra non c'è. La collisione ha un pennacchio di particelle, non un'eruzione continua. Il buco nero ha archi lensati accennati.
 
 Le etichette dei pianeti sono nel file ASS a posizioni fisse, prese dal riferimento. I nostri pianeti si muovono su orbite diverse, quindi l'etichetta non sempre cade accanto al pianeta giusto. È un difetto noto, non ancora corretto.
 

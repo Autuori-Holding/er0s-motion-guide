@@ -10,7 +10,7 @@ use crate::scene::*;
 
 const TOTAL_FRAMES: u32 = 2306;
 const TOTAL_SECS: f64 = TOTAL_FRAMES as f64 / 30.0;
-const DISK_N: u32 = 60000;
+const DISK_N: u32 = 42000;
 const STAR_N: u32 = 190;
 
 fn h1(i: u32) -> f64 {
@@ -304,18 +304,23 @@ fn draw_galaxy(
     for i in 0..N {
         let hh = h1(i + 12_000);
         let rr = radius * (0.03 + 0.97 * hh.powf(0.66));
-        let arm = (i % 4) as f64 * (PI * 0.5) + (h3(i + 12_050) - 0.5) * 0.30;
+        let arm = (i % 4) as f64 * (PI * 0.5) + (h3(i + 12_050) - 0.5) * 0.16;
         let frac = rr / radius;
         let spin = t * (0.10 + 0.16 / (0.5 + frac * 2.5));
-        let scatter = (0.10 + 0.12 * (1.0 - frac)) * (h2(i + 12_100) - 0.5);
-        let wind = 6.4 + 0.7 * h3(i + 12_030);
-        let a = arm + tight * (frac * wind + 0.22) + scatter + spin;
+        let scatter = (0.030 + 0.045 * (1.0 - frac)) * (h2(i + 12_100) - 0.5);
+        let wind = 5.2 + 0.15 * h3(i + 12_030);
+        let diffuse = h3(i + 12_150) < 0.12;
+        let a = if diffuse {
+            h2(i + 12_160) * 2.0 * PI + spin
+        } else {
+            arm + tight * (frac * wind + 0.22) + scatter + spin
+        };
         let bulge = if frac < 0.22 {
             (1.0 - frac / 0.22) * 0.06 * radius
         } else {
             0.0
         };
-        let yoff = (h3(i + 12_200) - 0.5) * (0.035 + 0.06 * (1.0 - frac)) * radius
+        let yoff = (h3(i + 12_200) - 0.5) * (0.010 + 0.020 * (1.0 - frac)) * radius
             + (h3(i + 12_300) - 0.5) * bulge;
         let p = centre + vw.right * (a.cos() * rr) + vw.up * (a.sin() * rr * 0.90 + yoff);
         let hc = h3(i + 12_400);
@@ -340,9 +345,14 @@ fn draw_galaxy(
         } else {
             (1.05 - 0.72 * frac).clamp(0.22, 1.0)
         };
-        let k = ((0.50 + 0.34 * h2(i + 12_600).powf(0.7)) * along * vis * kd * 1.10).min(1.0);
+        let k = ((0.50 + 0.34 * h2(i + 12_600).powf(0.7))
+            * along
+            * vis
+            * kd
+            * if diffuse { 0.18 } else { 0.95 })
+        .min(1.0);
         let size_factor = if frac < 0.25 { 0.85 } else { 1.0 };
-        let size = (0.008 + 0.016 * h1(i + 12_700).powf(1.8)) * (0.7 + 0.3 * vis) * size_factor;
+        let size = (0.0045 + 0.0090 * h1(i + 12_700).powf(1.8)) * (0.7 + 0.3 * vis) * size_factor;
         dot(s, vw, p, size, mix_col(bg, base, k));
     }
     s.group = BACKDROP;
@@ -359,8 +369,8 @@ fn draw_galaxy(
         s,
         vw,
         centre,
-        0.16 * radius * (0.6 + 0.4 * vis),
-        mix_col(bg, 0xfff6e0, 0.82 * vis),
+        0.24 * radius * (0.6 + 0.4 * vis),
+        mix_col(bg, 0xfff2d8, 0.95 * vis),
         bg,
         10,
     );
@@ -549,7 +559,7 @@ fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     let y = (h3(i) - 0.5) * 2.0 * thick;
     let pos = v(a.cos() * rr, y, a.sin() * rr);
     let size = if ring > 0.5 {
-        0.0190 + 0.0120 * h3(i + 91)
+        0.0140 + 0.0090 * h3(i + 91)
     } else if spiral > 0.3 {
         0.006 + 0.009 * h2(i + 5200)
     } else {
@@ -576,12 +586,12 @@ fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     } else if hc < warm_p + 0.68 {
         0xaac4e4
     } else {
-        0x7b97bd
+        0x6f88ab
     };
     let shade = if ring > 0.5 {
         0.92 + 0.08 * h2(i + 71)
     } else {
-        0.14 + 0.26 * h2(i + 71).powf(0.7)
+        0.10 + 0.20 * h2(i + 71).powf(0.7)
     };
     (pos, size, dim_col(base, shade))
 }
@@ -1578,7 +1588,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     let bg = low;
 
     let line_vis = if vt < 72.2 {
-        (0.105 + 0.03 * smooth(33.25, 42.0, vt) - 0.04 * bh_deep).max(0.055)
+        (0.165 + 0.035 * smooth(33.25, 42.0, vt) - 0.045 * bh_deep).max(0.085)
     } else {
         0.28 * (1.0 - smooth(74.2, 75.5, vt))
     };
@@ -1839,7 +1849,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             &vw,
             centre,
             vt,
-            1.90 * (0.82 + 0.18 * smooth(40.4, 43.2, vt)) * (1.0 + 0.14 * smooth(44.0, 55.0, vt)),
+            1.72 * (0.82 + 0.18 * smooth(40.4, 43.2, vt)) * (1.0 + 0.12 * smooth(44.0, 55.0, vt)),
             gal,
             bg,
             1.0,
