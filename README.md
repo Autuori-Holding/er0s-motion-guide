@@ -25,6 +25,7 @@ cargo run --release -- my-film --compare starter                  # shot-by-shot
 cargo run --release -- my-film --stills --shot-packs --contact-sheet   # stills, per-shot packs, contact sheet
 cargo run --release -- my-film --map map.svg --describe           # top-down camera-path map plus facts JSON
 cargo run --release -- example.mp4 --ingest --as plaza-template   # analyze a video into a reusable film template
+cargo run --release -- spacetime-benchmark --size 360x640 --subtitles assets/spacetime-benchmark.srt --score  # beta benchmark film (docs/BENCHMARK.md)
 cargo run --release -- my-film --score --burnin --shot 2          # synth soundtrack + production burn-in
 cargo run --release -- my-film --score                 # synthesized chord-pad soundtrack, muxed in
 cargo run --release -- my-film --shot 2 --burnin       # production-reference burn-in (shot, lens, frame)
@@ -220,4 +221,6 @@ first, so a looped patrol has no corner at the seam. The spline follows key time
 - `src/films/`: your films, auto-registered by `build.rs`.
 
 ## Status
-Verified locally and in CI: unit tests in debug and release (72 CPU / 75 GPU), end-to-end matrices of 88, 19 and 16 cases (123 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, smoke-tests the packaged binaries, and compile-checks both feature sets for wasm32-unknown-unknown.
+**Beta (2026-12-15).** The beta gate is the Spacetime Art benchmark in `docs/BENCHMARK.md`: a 76.8 s vertical reference video recreated frame-timed as the `spacetime-benchmark` film, rendered complete at native 360x640 with matching phase timing. Break that render or its timing and the beta claim must be re-proven before it is repeated.
+
+Verified locally and in CI: unit tests in debug and release (78 CPU / 81 GPU), end-to-end matrices of 88, 19 and 16 cases (123 total) covering passes, presets, encoders, audio, pack, OTIO, stills, shot packs, contact sheet, map, score, burn-in, compare and MCP, CPU/GPU parity above 46 dB PSNR on every pass, deterministic frame hashes on repeated renders, and `--shadows map` on a Vulkan adapter. CI additionally asserts sizes and frame counts with ffprobe, verifies the packaged `sculta` checksum, smoke-tests the packaged binaries, and compile-checks both feature sets for wasm32-unknown-unknown.
