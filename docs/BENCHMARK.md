@@ -38,7 +38,7 @@ cargo run --release -- spacetime-benchmark --size 360x640 --style cosmic \
     --out renders/spacetime-benchmark.mp4
 ```
 
-Uscita del quarto giro, 16 dicembre: 2306 fotogrammi a 30 fps, 360x640, 76,87 s, renderer GPU Vulkan su RTX 5060, libx264 più AAC, export in 64,6 s, 30.416.113 byte. SHA-256: `c9fe18576d32eea7fa3d04ff68dcff74bdee58dc8b0baf9bfc21fab69c1f4f1a`. I giri precedenti hanno SHA `229bfb4b`, `e26175a5` e `8e2e02f6`; il primo era risultato identico su due esecuzioni dello stesso codice.
+Uscita del quinto giro, 16 dicembre: 2306 fotogrammi a 30 fps, 360x640, 76,87 s, renderer GPU Vulkan su RTX 5060, libx264 più AAC, export in 60,1 s, 26.159.671 byte. SHA-256: `d9f69a794d0884d48ad076cb5a0eb2e15075e811b44ce780e674cbbb89a7517b`. I giri precedenti hanno SHA `c9fe1857`, `229bfb4b`, `e26175a5` e `8e2e02f6`; il primo era risultato identico su due esecuzioni dello stesso codice.
 
 ## Post-produzione e consegna
 
@@ -73,8 +73,8 @@ L'ingest sulla nostra uscita legge un taglio, a 75,5 s, luma media 46,4, colore 
 
 | Tempo | Riferimento | Nostra ricreazione |
 | --- | --- | --- |
-| 0-3 s | griglia che si infossa, sole rosso piccolo, titolo sul mass bends spacetime | griglia a linee curve con fossetta, ember rosso piccolo, stesso titolo |
-| 3-10 s | il sole si accende, il gas lasciato si dispone a disco | accensione con `smooth`, alone caldo nella nebbia, particelle che si appiattiscono |
+| 0-3 s | camera radente sul piano, sole arancio piccolo, anelli concentrici scuri, titolo sul mass bends spacetime | camera radente, sole arancio con anelli concentrici chiari, stesso titolo |
+| 3-10 s | il sole si accende, il gas lasciato si solleva e si dispone a disco | accensione con `smooth`, gas che si appiattisce in disco, anelli che si formano |
 | 10-26 s | anelli del disco e pianeti che crescono, da Giove a Venere ed Earth | anelli di densità nel disco, sette pianeti ai tempi delle etichette, Saturno con anello |
 | 26,75-33,25 s | collisione: nucleo luminoso, pianeta blu, corrente di detriti | Terra con macchie di terra, pennacchio caldo all'impatto, corrente di detriti, Luna |
 | 33,25-42 s | pianeti in orbita con scie, titoli sul cadere sempre | orbite con scie di particelle e anelli punteggiati |
@@ -87,16 +87,17 @@ L'ingest sulla nostra uscita legge un taglio, a 75,5 s, luma media 46,4, colore 
 
 | Istante | Riferimento | Nostra uscita |
 | --- | --- | --- |
+| 3 s | `benchmark/ref-3s.png` | `benchmark/ours-3s.png` |
 | 14 s | `benchmark/ref-14s.png` | `benchmark/ours-14s.png` |
 | 30 s | `benchmark/ref-30s.png` | `benchmark/ours-30s.png` |
 | 47 s | `benchmark/ref-47s.png` | `benchmark/ours-47s.png` |
 | 63 s | `benchmark/ref-63s.png` | `benchmark/ours-63s.png` |
 
-A 14 s il titolo ha la stessa larghezza del riferimento e la scena è più morbida, ma gli anelli del disco non si leggono come nel riferimento. A 30 s il titolo coincide e il pennacchio parte dall'impatto, ma la Terra resta una sfera liscia. A 47 s la galassia ha quattro bracci fini e un disco diffuso, ma resta più regolare e più fredda del riferimento. A 63 s il buco nero ha ombra e anello bianco, ma gli archi lensati sono solo accennati.
+A 3 s la camera ora è radente come il riferimento, con il sole arancio e gli anelli concentrici; il nostro sole è più grande e gli anelli più chiari. A 14 s il titolo ha la stessa larghezza e il disco ha anelli netti, ma resta più chiaro e regolare del riferimento. A 30 s il titolo coincide e il pennacchio parte dall'impatto, ma la Terra resta una sfera liscia. A 47 s la galassia ha quattro bracci fini e un disco diffuso, ma resta più regolare e più fredda del riferimento. A 63 s il buco nero ha ombra e anello bianco, ma gli archi lensati sono solo accennati.
 
 ## Differenze note, dichiarate
 
-La galassia resta a quattro bracci regolari, con nucleo più piccolo e freddo del riferimento, che ha una spirale più ampia e flocculenta. A 47 s il riferimento mostra l'etichetta OBSERVED accanto agli archi, la nostra non c'è. La collisione ha un pennacchio di particelle, non un'eruzione continua. Il buco nero ha archi lensati accennati.
+L'apertura è radente come il riferimento, ma il nostro sole è più grande, gli anelli sono più regolari e chiari, e la nebbia in alto è meno nera. A 14 s Giove è piccolo e a sinistra come nel riferimento, ma il disco resta più chiaro. La galassia resta a quattro bracci regolari, con nucleo più piccolo e freddo del riferimento, che ha una spirale più ampia e flocculenta. A 47 s il riferimento mostra l'etichetta OBSERVED accanto agli archi, la nostra non c'è. La collisione ha un pennacchio di particelle, non un'eruzione continua. Il buco nero ha archi lensati accennati.
 
 Le etichette dei pianeti sono nel file ASS a posizioni fisse, prese dal riferimento. I nostri pianeti si muovono su orbite diverse, quindi l'etichetta non sempre cade accanto al pianeta giusto. È un difetto noto, non ancora corretto.
 

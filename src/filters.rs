@@ -16,8 +16,8 @@ pub(crate) fn style_vf(name: &str) -> Option<&'static str> {
             "format=rgb24,gblur=sigma=1.0,eq=contrast=1.09:brightness=-0.015:saturation=1.04,format=gbrp,split=3[base][b1][b2];\
              [b1]curves=all='0/0 0.30/0.03 0.68/0.66 1/1',gblur=sigma=5[bl1];\
              [b2]curves=all='0/0 0.45/0.01 0.85/0.62 1/1',gblur=sigma=20[bl2];\
-             [base][bl1]blend=all_mode=screen:all_opacity=0.38[x];\
-             [x][bl2]blend=all_mode=screen:all_opacity=0.30,vignette=PI/7,noise=alls=3:allf=t,unsharp=5:5:0.5,format=rgb24",
+             [base][bl1]blend=all_mode=screen:all_opacity=0.26[x];\
+             [x][bl2]blend=all_mode=screen:all_opacity=0.18,vignette=PI/7,noise=alls=3:allf=t,unsharp=5:5:0.5,format=rgb24",
         ),
         _ => None,
     }

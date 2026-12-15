@@ -349,7 +349,7 @@ fn draw_galaxy(
             * along
             * vis
             * kd
-            * if diffuse { 0.18 } else { 0.95 })
+            * if diffuse { 0.10 } else { 0.52 })
         .min(1.0);
         let size_factor = if frac < 0.25 { 0.85 } else { 1.0 };
         let size = (0.0045 + 0.0090 * h1(i + 12_700).powf(1.8)) * (0.7 + 0.3 * vis) * size_factor;
@@ -361,7 +361,7 @@ fn draw_galaxy(
         vw,
         centre,
         0.40 * radius * (0.6 + 0.4 * vis),
-        mix_col(bg, 0xdce8fa, 0.30 * vis),
+        mix_col(bg, 0xdce8fa, 0.20 * vis),
         bg,
         10,
     );
@@ -506,22 +506,22 @@ fn draw_grid(
     }
 }
 
-const PEAKS: [f64; 5] = [0.55, 0.72, 0.95, 1.22, 2.25];
+const PEAKS: [f64; 8] = [0.55, 0.70, 0.88, 1.08, 1.32, 1.60, 1.95, 2.35];
 
 fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     let b = h1(i);
-    let (r, ring) = if b < 0.62 {
+    let (r, ring) = if b < 0.80 {
         let k = (h2(i + 311) * PEAKS.len() as f64) as usize % PEAKS.len();
         let pk = PEAKS[k];
-        let dr = (h3(i) - 0.5) * 0.16 * pk;
+        let dr = (h3(i) - 0.5) * 0.06 * pk;
         ((pk + dr).max(0.45), 1.0)
-    } else if b < 0.94 {
+    } else if b < 0.86 {
         let u = h2(i + 777);
         (0.62 + 4.2 * u.powf(1.65), 0.0)
     } else {
         (0.42 + 0.62 * h2(i + 555) * h2(i + 555), 0.4)
     };
-    let r_cont = 0.45 + 3.65 * h2(i + 919).powf(0.80);
+    let r_cont = 0.45 + 1.95 * h2(i + 919).powf(0.80);
     let r = if spiral > 0.001 {
         r * (1.0 - spiral) + r_cont * spiral
     } else {
@@ -559,7 +559,7 @@ fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     let y = (h3(i) - 0.5) * 2.0 * thick;
     let pos = v(a.cos() * rr, y, a.sin() * rr);
     let size = if ring > 0.5 {
-        0.0140 + 0.0090 * h3(i + 91)
+        0.0045 + 0.0035 * h3(i + 91)
     } else if spiral > 0.3 {
         0.006 + 0.009 * h2(i + 5200)
     } else {
@@ -701,10 +701,10 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
     s.low = rgb(low);
     s.far_fog = 46.0;
     let keys: [(f64, V, V, f64); 4] = [
-        (26.75, v(0.35, 1.20, 6.6), v(0.02, 0.06, 0.0), 30.0),
-        (28.25, v(0.16, 0.95, 5.9), v(0.00, 0.03, 0.0), 30.0),
-        (30.2, v(0.24, 1.00, 6.0), v(0.00, 0.05, 0.0), 30.5),
-        (33.25, v(0.55, 1.10, 6.6), v(0.00, 0.08, 0.0), 31.0),
+        (26.75, v(0.22, 0.55, 3.6), v(0.02, 0.02, 0.0), 32.0),
+        (28.25, v(0.10, 0.42, 3.1), v(0.00, 0.00, 0.0), 32.0),
+        (30.2, v(0.16, 0.46, 3.2), v(0.00, 0.02, 0.0), 32.5),
+        (33.25, v(0.40, 0.64, 3.9), v(0.00, 0.04, 0.0), 33.0),
     ];
     let (eye, look, lens) = cam_at(&keys, t);
     s.camera(eye, look, lens);
@@ -760,7 +760,7 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
 
     // Earth: darker globe with bright cloud glints on the upper left.
     let earth = v(0.0, 0.0, 0.0);
-    let er = 0.40;
+    let er = 0.46;
     s.group = BACKDROP;
     glow(
         s,
@@ -1337,7 +1337,7 @@ fn draw_sun(s: &mut Scene, vw: &View, pos: V, t: f64, vis: f64, scale_r: f64, ga
     if vis <= 0.01 {
         return;
     }
-    let ignite = smooth(2.2, 4.6, t);
+    let ignite = smooth(3.4, 6.2, t);
     let r = (0.17 + 0.13 * ignite) * vis * scale_r * (1.0 - 0.55 * gal);
     let glow_amt = (0.28 + 0.72 * ignite) * vis;
     let rad = (0.62 + 0.58 * ignite) * scale_r;
@@ -1376,7 +1376,7 @@ fn draw_sun(s: &mut Scene, vw: &View, pos: V, t: f64, vis: f64, scale_r: f64, ga
     }
     // Emissive body: flat discs, never shaded like a planet.
     s.group = LEAD;
-    disc(s, vw, pos, r * 1.10, r * 1.10, un(0xffd9a0), 40);
+    disc(s, vw, pos, r * 1.10, r * 1.10, un(0xe8a45c), 40);
     disc(
         s,
         vw,
@@ -1406,14 +1406,14 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
 
     if vshot == 0 {
         let keys: [(f64, V, V, f64); 8] = [
-            (0.0, v(0.0, 2.55, 7.4), v(0.0, 0.19, 0.0), 30.0),
-            (3.0, v(0.0, 2.70, 7.3), v(0.0, 0.32, 0.0), 30.0),
-            (5.8, v(0.0, 3.05, 7.2), v(0.0, 0.62, 0.0), 30.5),
-            (7.4, v(0.0, 3.70, 7.5), v(0.0, 1.05, 0.0), 31.0),
-            (12.0, v(0.0, 4.90, 7.9), v(0.0, 0.30, 0.0), 33.0),
-            (17.0, v(0.0, 5.30, 8.3), v(0.0, 0.25, 0.0), 33.0),
-            (22.0, v(0.0, 5.70, 8.9), v(0.0, 0.30, 0.0), 33.0),
-            (26.75, v(0.0, 6.00, 9.4), v(0.0, 0.35, 0.0), 33.0),
+            (0.0, v(0.0, 0.62, 7.2), v(0.0, 0.50, 0.0), 34.0),
+            (3.0, v(0.0, 0.72, 7.2), v(0.0, 0.55, 0.0), 34.0),
+            (5.8, v(0.0, 0.95, 7.3), v(0.0, 0.58, 0.0), 34.0),
+            (7.4, v(0.0, 1.35, 7.5), v(0.0, 0.50, 0.0), 33.5),
+            (12.0, v(0.0, 2.30, 8.0), v(0.0, 0.32, 0.0), 33.0),
+            (17.0, v(0.0, 3.20, 8.6), v(0.0, 0.26, 0.0), 33.0),
+            (22.0, v(0.0, 4.10, 9.2), v(0.0, 0.30, 0.0), 33.0),
+            (26.75, v(0.0, 4.80, 9.8), v(0.0, 0.35, 0.0), 33.0),
         ];
         let (eye, look, lens) = cam_at(&keys, vt);
         s.camera(eye, look, lens);
@@ -1487,19 +1487,39 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         );
         draw_stars(s, &vw, 0.70 * settle, bg);
         draw_sun(s, &vw, v(0.0, 0.0, 0.0), vt, 1.0, 1.0, 0.0, bg);
-        let bright = (0.20 + 0.80 * smooth(1.0, 3.8, vt)).clamp(0.0, 1.0);
+        let bright = smooth(5.2, 8.6, vt);
         draw_disk(s, &vw, vt, 0.0, bright, 0.35, settle);
+        // Ring lines on top of the dust: the reference shows crisp rings.
+        let ring_vis = smooth(9.5, 13.5, vt) * (1.0 - smooth(24.8, 26.7, vt));
+        if ring_vis > 0.01 {
+            s.group = FX;
+            for rr in PEAKS {
+                dot_ring(
+                    s,
+                    &vw,
+                    rr,
+                    900,
+                    0.0070,
+                    dim_col(0xe8f0fa, 0.85 * ring_vis),
+                    0.01,
+                );
+            }
+        }
         // Concentric ripples in the mist around the disk.
         let rip = (1.0 - 0.55 * smooth(12.0, 22.0, vt)).clamp(0.0, 1.0);
         s.group = FX;
         for (rr, aa) in [
-            (0.62, 0.22),
-            (0.95, 0.18),
-            (1.35, 0.14),
-            (1.80, 0.10),
-            (2.35, 0.07),
+            (0.62, 0.34),
+            (0.95, 0.30),
+            (1.35, 0.26),
+            (1.80, 0.22),
+            (2.35, 0.19),
+            (3.10, 0.16),
+            (4.00, 0.13),
+            (5.10, 0.10),
+            (6.40, 0.07),
         ] {
-            dot_ring(s, &vw, rr, 200, 0.007, dim_col(0xc8d6e6, aa * rip), 0.02);
+            dot_ring(s, &vw, rr, 320, 0.007, dim_col(0xb8c8dc, aa * rip), 0.02);
         }
         orbit_scene(s, &vw, vt, 0.0, bg, 1.0);
         // Jupiter crossing the foreground in the disk close-up.
@@ -1509,9 +1529,9 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             let dist = 1.6;
             let jc = s.cam
                 + vw.fwd * dist
-                + vw.right * ((82.0 - 180.0) * dist / focal)
+                + vw.right * ((44.0 - 180.0) * dist / focal)
                 + vw.up * ((320.0 - 470.0) * dist / focal);
-            let jr = 0.045 * jup;
+            let jr = 0.024 * jup;
             s.group = LEAD;
             ball_at(s, jc, jr, 0xc9a88c, 20);
             s.group = BACKDROP;
