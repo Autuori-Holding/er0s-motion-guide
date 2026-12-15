@@ -208,8 +208,9 @@ depth map from the sun and filters it with 3x3 PCF, so columns, walls and props 
 `Track::new(keys).spline().closed()` smooths a path through the keys (Catmull-Rom). `.closed()` wraps the last key onto the
 first, so a looped patrol has no corner at the seam. The spline follows key times and ignores per-key easing.
 
-## Docs and CI
+## Docs, skills and CI
 - `WORKFLOW.md` and `PROMPT.md`: shot-list workflow and a ready prompt for a coding assistant.
+- Three agent skills live in `~/.agents/skills/`: `er0s-motion-guide` (authoring, render, export, CLI and API references), `er0s-motion-guide-ricreare` (reference analysis and frame comparison scripts) and `er0s-motion-guide-qa` (delivery QA checklist and checker script). See `docs/SKILLS.md` for commands and the live proof.
 - `.github/workflows/ci.yml`: builds on Linux, macOS and Windows, runs `cargo test`, renders the starter on the CPU and checks the MP4.
   Push the repo to GitHub to get a real compile check.
 
