@@ -1,0 +1,327 @@
+//! Shot facts and timing helpers.
+#![allow(unused_imports)]
+
+use crate::*;
+
+pub(crate) fn shot_starts(film: &film::Film) -> Vec<u32> {
+    let mut starts = Vec::with_capacity(film.shots.len());
+    let mut at = 0u32;
+    for s in &film.shots {
+        starts.push(at);
+        at += s.length;
+    }
+    starts
+}
+
+/// Index of `frame` inside its shot segment (segments start at each shot's first frame).
+pub(crate) fn segment_local_frame(frame: u32, starts: &[u32]) -> u32 {
+    let mut start = 0u32;
+    for &s in starts {
+        if s <= frame && s >= start {
+            start = s;
+        }
+    }
+    frame - start
+}
+
+pub(crate) fn lens_word(mm: f64) -> &'static str {
+    if mm <= 18.0 {
+        "ultra-wide angle"
+    } else if mm <= 24.0 {
+        "wide-angle"
+    } else if mm <= 35.0 {
+        "wide"
+    } else if mm <= 50.0 {
+        "normal"
+    } else if mm <= 85.0 {
+        "short telephoto"
+    } else {
+        "telephoto"
+    }
+}
+
+pub(crate) struct ShotFacts {
+    pub(crate) index: usize,
+    pub(crate) title: String,
+    pub(crate) start_frame: u32,
+    pub(crate) end_frame: u32, // inclusive
+    pub(crate) focal_mm: f64,
+    pub(crate) focal_mm_end: f64,
+    pub(crate) lens_word: String,
+    pub(crate) camera_phrase: String,
+    pub(crate) moving: bool,
+    pub(crate) eye: [f64; 3],
+    pub(crate) camera_to: [f64; 3],
+    pub(crate) size_name: String,
+    pub(crate) view: String,
+    pub(crate) level: &'static str,
+    pub(crate) distance_m: f64,
+    pub(crate) subject_fill: f64,
+    pub(crate) subject_center: [f64; 3],
+    pub(crate) groups: Vec<u32>,
+    pub(crate) qa: Vec<String>,
+}
+
+/// Per-shot facts read from the sampler itself: camera at the first and last
+/// frame of each shot, moving detection, and the groups present at shot start.
+pub(crate) fn shot_facts(
+    film: &film::Film,
+    fmt: &render::Format,
+) -> Result<Vec<ShotFacts>, String> {
+    let starts = shot_starts(film);
+    let mut out = Vec::with_capacity(film.shots.len());
+    for (i, shot) in film.shots.iter().enumerate() {
+        let start = starts[i];
+        let end = start + shot.length;
+        let (cam0, faces0) = render::sample(film, start, 0, false, fmt, render::MAX_TRIANGLES)?;
+        let (cam1, _) = render::sample(film, end - 1, 0, false, fmt, render::MAX_TRIANGLES)?;
+        let focal_mm = cam0.focal * 36.0 / fmt.w.max(fmt.h) as f64;
+        let moving = (cam1.eye - cam0.eye).len() > 0.01;
+        let camera_phrase = if moving {
+            format!(
+                "camera moves from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2})",
+                cam0.eye.x, cam0.eye.y, cam0.eye.z, cam1.eye.x, cam1.eye.y, cam1.eye.z
+            )
+        } else {
+            "static, locked-off shot".to_string()
+        };
+        let mut groups: Vec<u32> = faces0.iter().map(|f| f.group).collect();
+        groups.sort_unstable();
+        groups.dedup();
+        // Subject box: LEAD faces when present, else the whole frame.
+        let has_lead = groups.contains(&scene::LEAD);
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for f in &faces0 {
+            if !has_lead || f.group == scene::LEAD {
+                for p in [f.a, f.b, f.c] {
+                    lo = [lo[0].min(p.x), lo[1].min(p.y), lo[2].min(p.z)];
+                    hi = [hi[0].max(p.x), hi[1].max(p.y), hi[2].max(p.z)];
+                }
+            }
+        }
+        if !lo[0].is_finite() {
+            lo = [0.0; 3];
+            hi = [0.0; 3];
+        }
+        let centre = [
+            (lo[0] + hi[0]) / 2.0,
+            (lo[1] + hi[1]) / 2.0,
+            (lo[2] + hi[2]) / 2.0,
+        ];
+        let subj_h = (hi[1] - lo[1]).max(0.0);
+        let dist = cam0.dist.max(1e-6);
+        let fill = subj_h * cam0.focal / (dist * fmt.h as f64);
+        let azimuth =
+            (cam0.eye.x - centre[0]).atan2(cam0.eye.z - centre[2]) * 180.0 / std::f64::consts::PI;
+        let mut qa: Vec<String> = Vec::new();
+        if cam0.eye.y < 0.05 {
+            qa.push("camera-below-ground".to_string());
+        }
+        if cam0.forward.y < -0.94 {
+            qa.push("steep-down-angle".to_string());
+        }
+        if shotqa::occluded(cam0.eye, math::v(centre[0], centre[1], centre[2]), &faces0) {
+            qa.push("subject-occluded".to_string());
+        }
+        if faces0.len() > 4_000_000 {
+            qa.push("heavy-frame".to_string());
+        }
+        out.push(ShotFacts {
+            index: i + 1,
+            title: shot.name.to_string(),
+            start_frame: start,
+            end_frame: end - 1,
+            focal_mm,
+            focal_mm_end: cam1.focal * 36.0 / fmt.w.max(fmt.h) as f64,
+            lens_word: lens_word(focal_mm).to_string(),
+            camera_phrase,
+            moving,
+            eye: [cam0.eye.x, cam0.eye.y, cam0.eye.z],
+            camera_to: [cam1.eye.x, cam1.eye.y, cam1.eye.z],
+            size_name: shotqa::classify_size(fill).to_string(),
+            view: shotqa::classify_view(azimuth),
+            level: shotqa::classify_level(cam0.eye.y - centre[1]),
+            distance_m: dist,
+            subject_fill: fill,
+            subject_center: centre,
+            groups,
+            qa,
+        });
+    }
+    Ok(out)
+}
+
+pub(crate) fn facts_json(
+    film_name: &str,
+    film: &film::Film,
+    facts: &[ShotFacts],
+    style: &str,
+) -> String {
+    use serde_json::json;
+    let fps = film.fps as f64;
+    let shots: Vec<serde_json::Value> = facts
+        .iter()
+        .map(|f| {
+            json!({
+                "index": f.index,
+                "title": f.title,
+                "start_frame": f.start_frame,
+                "end_frame": f.end_frame,
+                "start_s": round2(f.start_frame as f64 / fps),
+                "end_s": round2((f.end_frame + 1) as f64 / fps),
+                "focal_mm": f.focal_mm.round(),
+                "lens": f.lens_word,
+                "camera": f.camera_phrase,
+                "moving": f.moving,
+                "eye": [f.eye[0], f.eye[1], f.eye[2]],
+                "camera_to": [f.camera_to[0], f.camera_to[1], f.camera_to[2]],
+                "groups": f.groups,
+                "size": f.size_name,
+                "view": f.view,
+                "level": f.level,
+                "distance_m": round2(f.distance_m),
+                "focus_m": round2(f.distance_m),
+                "subject_fill_pct": round2(f.subject_fill * 100.0),
+                "subject_center": [f.subject_center[0], f.subject_center[1], f.subject_center[2]],
+                "focal_mm_end": f.focal_mm_end.round(),
+                "qa": f.qa,
+            })
+        })
+        .collect();
+    let cuts: Vec<f64> = facts
+        .iter()
+        .skip(1)
+        .map(|f| round2(f.start_frame as f64 / fps))
+        .collect();
+    let v = json!({
+        "film": film_name,
+        "style": style,
+        "fps": film.fps,
+        "duration_s": round2(film.total() as f64 / fps),
+        "cuts_s": cuts,
+        "shots": shots,
+    });
+    format!(
+        "{}\n",
+        serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
+    )
+}
+
+/// Prompt text built only from facts the engine owns (times, lens, camera
+/// phrases). Wording is ours; the structure follows the damaged-copy idea.
+pub(crate) fn prompt_text(facts: &[ShotFacts], fps: u32, style: Option<&str>) -> String {
+    let fps = fps as f64;
+    let mut blocks: Vec<String> = Vec::new();
+    blocks.push("@vid1 is a heavily compressed copy of this film. Treat its blocks and blur as compression damage, not as content. Keep the camera moves, the cuts and the timing from it, and rebuild the action as real live footage with the place filled in around it.".to_string());
+    let moving_any = facts.iter().any(|f| f.moving);
+    let shape = if facts.len() > 1 {
+        if moving_any {
+            format!(
+                "The film has {} shots, and the camera keeps moving inside the moving ones.",
+                facts.len()
+            )
+        } else {
+            format!("The film has {} shots.", facts.len())
+        }
+    } else if moving_any {
+        "The film is one shot, and the camera keeps moving.".to_string()
+    } else {
+        String::new()
+    };
+    if !shape.is_empty() {
+        blocks.push(shape);
+    }
+    let lines: Vec<String> = facts
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let head = if i == 0 {
+                format!(
+                    "Shot {} ({:.2}-{:.2} s), {}mm {}, {}, {}, {}.",
+                    f.index,
+                    f.start_frame as f64 / fps,
+                    (f.end_frame + 1) as f64 / fps,
+                    f.focal_mm.round() as i64,
+                    f.lens_word,
+                    f.size_name,
+                    f.view,
+                    f.level
+                )
+            } else {
+                format!(
+                    "Cut to shot {} ({:.2}-{:.2} s), {}mm {}, {}, {}, {}.",
+                    f.index,
+                    f.start_frame as f64 / fps,
+                    (f.end_frame + 1) as f64 / fps,
+                    f.focal_mm.round() as i64,
+                    f.lens_word,
+                    f.size_name,
+                    f.view,
+                    f.level
+                )
+            };
+            let mut phrase = if f.moving {
+                format!("One continuous move: {}.", f.camera_phrase)
+            } else {
+                format!("{}.", f.camera_phrase)
+            };
+            if let Some(c) = phrase.chars().next() {
+                phrase = c.to_uppercase().collect::<String>() + &phrase[c.len_utf8()..];
+            }
+            format!("{head} {phrase}")
+        })
+        .collect();
+    blocks.push(lines.join(" "));
+    if let Some(st) = style {
+        blocks.push(format!("Style: {st}."));
+    }
+    blocks.push("Real footage look: natural light, fine grain, no on-screen text.".to_string());
+    blocks.join("\n\n")
+}
+
+pub(crate) fn compare_facts(a: &[ShotFacts], b: &[ShotFacts]) -> Vec<String> {
+    let mut diffs = Vec::new();
+    if a.len() != b.len() {
+        diffs.push(format!("shot count {} vs {}", a.len(), b.len()));
+    }
+    for (x, y) in a.iter().zip(b.iter()) {
+        if (x.focal_mm - y.focal_mm).abs() > 0.5 {
+            diffs.push(format!(
+                "shot {}: focal_mm {} vs {}",
+                x.index,
+                x.focal_mm.round() as i64,
+                y.focal_mm.round() as i64
+            ));
+        }
+        if x.size_name != y.size_name {
+            diffs.push(format!(
+                "shot {}: size {} vs {}",
+                x.index, x.size_name, y.size_name
+            ));
+        }
+        if x.moving != y.moving {
+            diffs.push(format!(
+                "shot {}: camera moving {} vs {}",
+                x.index, x.moving, y.moving
+            ));
+        }
+    }
+    diffs
+}
+
+pub(crate) fn compare_json(
+    an: &str,
+    fa: &film::Film,
+    xa: &[ShotFacts],
+    bn: &str,
+    fb: &film::Film,
+    xb: &[ShotFacts],
+) -> String {
+    let va: serde_json::Value = serde_json::from_str(&facts_json(an, fa, xa, "none"))
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let vb: serde_json::Value = serde_json::from_str(&facts_json(bn, fb, xb, "none"))
+        .unwrap_or_else(|_| serde_json::json!({}));
+    let v = serde_json::json!({"a": va, "b": vb, "diffs": compare_facts(xa, xb)});
+    serde_json::to_string_pretty(&v).unwrap_or_else(|_| "{}".to_string())
+}

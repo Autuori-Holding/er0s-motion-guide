@@ -1,0 +1,840 @@
+//! Command-line parsing and the run() orchestration.
+#![allow(unused_imports)]
+
+use crate::*;
+
+/// Frame range for `--shot N` with an optional `--frames` limit inside the shot.
+pub(crate) fn range_for_shot(
+    film: &film::Film,
+    n: u32,
+    frames: Option<u32>,
+    start: Option<u32>,
+) -> Result<(u32, u32), String> {
+    if start.is_some() {
+        return Err("--start cannot be combined with --shot".into());
+    }
+    if n < 1 || n as usize > film.shots.len() {
+        return Err("Shot number out of range (starts at 1)".into());
+    }
+    let first: u32 = film.shots[..n as usize - 1].iter().map(|s| s.length).sum();
+    let shot_len = film.shots[n as usize - 1].length;
+    let count = match frames {
+        Some(f) if f >= 1 && f <= shot_len => f,
+        Some(_) => return Err("Check frame range".into()),
+        None => shot_len,
+    };
+    Ok((first, count))
+}
+
+pub(crate) fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let all = films::all();
+    let (mut name, mut shot, mut start, mut frames) =
+        (None::<String>, None::<u32>, None::<u32>, None::<u32>);
+    let (mut pass, mut out, mut info, mut list, mut check) =
+        ("shaded".to_string(), None::<String>, false, false, false);
+    let mut renderer = "auto".to_string();
+    let mut newname = None::<String>;
+    let mut assets = false;
+    let mut eo = EncoderOpts {
+        encoder: "x264".into(),
+        x264_preset: "veryfast".into(),
+        crf: "18".into(),
+        nv_preset: "p7".into(),
+        nv_cq: "18".into(),
+        nv_tune: "hq".into(),
+        vk_qp: "20".into(),
+    };
+    let mut backend_arg = "auto".to_string();
+    let (mut shadows, mut shadow_res) = ("plane".to_string(), "2048".to_string());
+    let mut vram_gb: Option<f64> = None;
+    let (
+        mut pack,
+        mut stills,
+        mut describe,
+        mut prompt_only,
+        mut mcp_mode,
+        mut pass_explicit,
+        mut grade,
+    ) = (false, false, false, false, false, false, false);
+    let mut otio_path: Option<String> = None;
+    let mut style: Option<String> = None;
+    let mut subtitles: Option<String> = None;
+    let mut lut_path: Option<String> = None;
+    let mut reproduce_path: Option<String> = None;
+    let mut from_ir_path: Option<String> = None;
+    let mut reproduce_rounds: u32 = 3;
+    let mut ingest_path: Option<String> = None;
+    let mut ingest_as: Option<String> = None;
+    let mut scene_threshold: f64 = 0.4;
+    let mut compare: Option<String> = None;
+    let mut map_path: Option<String> = None;
+    let (mut burnin, mut score_flag, mut shot_packs, mut contact_sheet) =
+        (false, false, false, false);
+    let (mut preset, mut size, mut scale) = (None::<String>, None::<String>, 1.0f64);
+    let (mut fps_arg, mut safe_zones, mut audio, mut social) =
+        (None::<u32>, false, None::<String>, false);
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        let mut val = |what: &str| it.next().cloned().ok_or(format!("{what} needs a value"));
+        match a.as_str() {
+            "--shot" => shot = Some(val("--shot")?.parse().map_err(|_| "Bad --shot")?),
+            "--start" => start = Some(val("--start")?.parse().map_err(|_| "Bad --start")?),
+            "--frames" => frames = Some(val("--frames")?.parse().map_err(|_| "Bad --frames")?),
+            "--pass" => {
+                pass = val("--pass")?;
+                pass_explicit = true;
+            }
+            "--renderer" => renderer = val("--renderer")?,
+            "--out" => out = Some(val("--out")?),
+            "--new" => newname = Some(val("--new")?),
+            "--nv" => eo.encoder = "nvenc".into(),
+            "--encoder" => eo.encoder = val("--encoder")?,
+            "--x264-preset" => eo.x264_preset = val("--x264-preset")?,
+            "--crf" => eo.crf = val("--crf")?,
+            "--vk-qp" => eo.vk_qp = val("--vk-qp")?,
+            "--backend" => backend_arg = val("--backend")?,
+            "--shadows" => shadows = val("--shadows")?,
+            "--preset" => preset = Some(val("--preset")?),
+            "--size" => size = Some(val("--size")?),
+            "--scale" => scale = val("--scale")?.parse().map_err(|_| "Bad --scale")?,
+            "--fps" => fps_arg = Some(val("--fps")?.parse().map_err(|_| "Bad --fps")?),
+            "--safe-zones" => safe_zones = true,
+            "--audio" => audio = Some(val("--audio")?),
+            "--social" => social = true,
+            "--grade" => grade = true,
+            "--style" => style = Some(val("--style")?),
+            "--subtitles" => subtitles = Some(val("--subtitles")?),
+            "--lut" => lut_path = Some(val("--lut")?),
+            "--shadow-res" => shadow_res = val("--shadow-res")?,
+            "--vram-gb" => {
+                let v: f64 = val("--vram-gb")?.parse().map_err(|_| "Bad --vram-gb")?;
+                if !(v > 0.0 && v <= 256.0) {
+                    return Err("--vram-gb must be from 0.1 to 256 GB".into());
+                }
+                vram_gb = Some(v);
+            }
+            "--pack" => pack = true,
+            "--stills" => stills = true,
+            "--describe" => describe = true,
+            "--prompt" => prompt_only = true,
+            "--mcp" => mcp_mode = true,
+            "--compare" => compare = Some(val("--compare")?),
+            "--burnin" => burnin = true,
+            "--score" => score_flag = true,
+            "--shot-packs" => shot_packs = true,
+            "--contact-sheet" => contact_sheet = true,
+            "--map" => map_path = Some(val("--map")?),
+            "--ingest" => ingest_path = Some(val("--ingest")?),
+            "--as" => ingest_as = Some(val("--as")?),
+            "--scene-threshold" => {
+                let v: f64 = val("--scene-threshold")?
+                    .parse()
+                    .map_err(|_| "Bad --scene-threshold")?;
+                if !(0.05..=0.95).contains(&v) {
+                    return Err("--scene-threshold must be from 0.05 to 0.95".into());
+                }
+                scene_threshold = v;
+            }
+            "--reproduce" => reproduce_path = Some(val("--reproduce")?),
+            "--from-ir" => from_ir_path = Some(val("--from-ir")?),
+            "--rounds" => {
+                reproduce_rounds = val("--rounds")?.parse().map_err(|_| "Bad --rounds")?
+            }
+            "--otio" => otio_path = Some(val("--otio")?),
+            "--assets" => assets = true,
+            "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
+            "--nv-cq" => eo.nv_cq = val("--nv-cq")?,
+            "--nv-tune" => eo.nv_tune = val("--nv-tune")?,
+            "--info" => info = true,
+            "--list" => list = true,
+            "--check" => check = true,
+            s if s.starts_with("--") => return Err(format!("Unknown option {s}")),
+            s => {
+                if name.is_some() {
+                    return Err(format!(
+                        "Unexpected argument '{s}': film already given as '{}'",
+                        name.as_deref().unwrap_or_default()
+                    ));
+                }
+                name = Some(s.to_string());
+            }
+        }
+    }
+    let active_style: Option<&str> = match style.as_deref() {
+        Some(s) => Some(match style_vf(s) {
+            Some(_) => s,
+            None => return Err(format!("Unknown style '{s}' (warm, noir, pop, soft)")),
+        }),
+        None if grade => Some("warm"),
+        None => None,
+    };
+    if mcp_mode {
+        return run_mcp(all);
+    }
+    if let Some(video) = &ingest_path {
+        if name.is_some() {
+            return Err("--ingest does not take a film name; use --as <template-name>".into());
+        }
+        let (report, path) = ingest_video(video, ingest_as.as_deref(), scene_threshold)?;
+        println!("{report}");
+        eprintln!("Template: {path}");
+        return Ok(());
+    }
+    if let Some(video) = &reproduce_path {
+        if name.is_some() {
+            return Err("--reproduce does not take a film name; use --as <template-name>".into());
+        }
+        if !(1..=5).contains(&reproduce_rounds) {
+            return Err("--rounds must be from 1 to 5".into());
+        }
+        let report = reproduce_video(
+            video,
+            ingest_as.as_deref(),
+            scene_threshold,
+            reproduce_rounds,
+        )?;
+        println!("{report}");
+        return Ok(());
+    }
+    if let Some(ir_file) = &from_ir_path {
+        if name.is_some() {
+            return Err("--from-ir does not take a film name; use --as <template-name>".into());
+        }
+        let path = write_template_from_ir(ir_file, ingest_as.as_deref())?;
+        eprintln!("Template: {path}");
+        return Ok(());
+    }
+    if let Some(video) = &ingest_path {
+        if name.is_some() {
+            return Err("--ingest does not take a film name; use --as <template-name>".into());
+        }
+        let (report, path) = ingest_video(video, ingest_as.as_deref(), scene_threshold)?;
+        println!("{report}");
+        eprintln!("Template: {path}");
+        return Ok(());
+    }
+    if assets {
+        build_assets(
+            true,
+            vram_gb.map(|g| render::Budget::resolve(Some(g), None)),
+        )?;
+        return Ok(());
+    }
+    if let Some(n) = newname {
+        return scaffold(&n);
+    }
+    if check {
+        for t in ["ffmpeg", "ffprobe"] {
+            println!("{t}: {}", if have(t) { "ok" } else { "MISSING" });
+        }
+        for e in ["libx264", "h264_nvenc", "h264_vulkan"] {
+            println!(
+                "{e}: {}",
+                if encoder_listed(e) {
+                    "listed by ffmpeg"
+                } else {
+                    "not available"
+                }
+            );
+        }
+        for (b, r) in probe_backends() {
+            println!("wgpu {b}: {r}");
+        }
+        #[cfg(feature = "gpu")]
+        {
+            let b = render::Budget::resolve(vram_gb, probe_adapter_kind("auto", false));
+            println!(
+                "budget: tier {} (max {} triangles/frame, shadow map <= {}, decimate {:?})",
+                b.label(),
+                b.max_triangles,
+                b.shadow_cap,
+                b.initial_decimate()
+            );
+        }
+        for enc in ["libx264", "h264_nvenc", "h264_vulkan"] {
+            if encoder_listed(enc) {
+                println!("encode {enc}: {}", probe_encode(enc));
+            }
+        }
+        for enc in ["libx264", "h264_nvenc", "h264_vulkan"] {
+            if encoder_listed(enc) {
+                println!("encode {enc}: {}", probe_encode(enc));
+            }
+        }
+        match gpu_backend("auto", false, 2048, 64, 64) {
+            Ok((_, name)) => println!("wgpu renderer: ok ({name})"),
+            Err(e) => println!("wgpu renderer: unavailable ({e})"),
+        }
+        return Ok(());
+    }
+    if list || name.is_none() {
+        for (n, _) in &all {
+            println!("{n}");
+        }
+        return Ok(());
+    }
+    let name = name.unwrap();
+    if burnin && shot.is_none() {
+        return Err("--burnin needs --shot N".into());
+    }
+    if score_flag && audio.is_some() {
+        return Err("--score cannot be combined with --audio".into());
+    }
+    if pack && preset.as_deref() == Some("all") {
+        return Err("--pack cannot be combined with --preset all".into());
+    }
+    if pack && pass_explicit && pass != "ref" {
+        return Err("--pack already renders the reference pass; drop --pass".into());
+    }
+    if pack {
+        pass = "ref".to_string();
+    }
+    if preset.as_deref() == Some("all") {
+        if out.is_some() {
+            eprintln!("Note: --out is ignored with --preset all; files go under renders/{name}/.");
+        }
+        // One run per social format: same film, same options, one file each.
+        let exe = env::current_exe().map_err(|e| e.to_string())?;
+        let mut base: Vec<String> = Vec::new();
+        let mut it2 = args.iter();
+        while let Some(a) = it2.next() {
+            if a == "--preset" || a == "--out" {
+                let _ = it2.next();
+            } else {
+                base.push(a.clone());
+            }
+        }
+        for p in ["reel", "square", "wide"] {
+            let st = Command::new(&exe)
+                .args(&base)
+                .args(["--preset", p])
+                .status()
+                .map_err(|e| e.to_string())?;
+            if !st.success() {
+                return Err(format!("Preset '{p}' failed"));
+            }
+        }
+        return Ok(());
+    }
+    let base_film = &all
+        .iter()
+        .find(|(n, _)| *n == name)
+        .ok_or(format!("Unknown film '{name}'. Use --list"))?
+        .1;
+    base_film.validate()?;
+
+    // Output format: presets set size and frame rate; --size, --scale and --fps refine them.
+    let (mut fmt, preset_fps) = match preset.as_deref() {
+        None | Some("wide") => (render::Format::LANDSCAPE, None),
+        Some("reel") | Some("story") | Some("short") => (render::Format::VERTICAL, Some(30)),
+        Some("square") => (render::Format::SQUARE, Some(30)),
+        Some(p) => {
+            return Err(format!(
+                "Unknown preset '{p}' (reel, story, short, square, wide, all)"
+            ));
+        }
+    };
+    if let Some(sz) = &size {
+        let (w, h) = sz
+            .split_once('x')
+            .ok_or("--size must look like 1080x1920")?;
+        let w: usize = w.parse().map_err(|_| "--size must look like 1080x1920")?;
+        let h: usize = h.parse().map_err(|_| "--size must look like 1080x1920")?;
+        if w < 64 || h < 64 || w > 8192 || h > 8192 || !w.is_multiple_of(2) || !h.is_multiple_of(2)
+        {
+            return Err("--size needs even sides from 64 to 8192".into());
+        }
+        fmt = render::Format { w, h };
+    }
+    if !(0.1..=1.0).contains(&scale) {
+        return Err("--scale must be from 0.1 to 1.0 (use it for fast drafts)".into());
+    }
+    if (scale - 1.0).abs() > 1e-9 {
+        fmt = fmt.scaled(scale);
+    }
+    let film_scaled;
+    let film: &film::Film = match fps_arg.or(preset_fps) {
+        Some(f) if f != base_film.fps => {
+            film_scaled = base_film.with_fps(f)?;
+            &film_scaled
+        }
+        _ => base_film,
+    };
+    let total = film.total();
+    let starts = shot_starts(film);
+    if let Some(p) = &map_path {
+        let svg = build_svg_map(film, &fmt)?;
+        if let Some(dir) = Path::new(p).parent() {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, svg).map_err(|e| e.to_string())?;
+        eprintln!("Map: {p}");
+    }
+    if let Some(p) = &otio_path {
+        let text = build_otio(&name, film, &fmt)?;
+        if let Some(dir) = Path::new(p).parent() {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, text).map_err(|e| e.to_string())?;
+        eprintln!("OTIO: {p}");
+    }
+
+    if info {
+        println!("{} fps, {} frames", film.fps, total);
+        let mut at = 0;
+        for (k, s) in film.shots.iter().enumerate() {
+            println!(
+                "shot {}: {} frames {}..{} ({})",
+                k + 1,
+                s.length,
+                at,
+                at + s.length - 1,
+                s.name
+            );
+            at += s.length;
+        }
+        return Ok(());
+    }
+    if describe {
+        let facts = shot_facts(film, &fmt)?;
+        print!(
+            "{}",
+            facts_json(&name, film, &facts, active_style.unwrap_or("none"))
+        );
+        return Ok(());
+    }
+    if prompt_only {
+        let facts = shot_facts(film, &fmt)?;
+        println!("{}", prompt_text(&facts, film.fps, active_style));
+        return Ok(());
+    }
+
+    if let Some(other_name) = &compare {
+        let other = all
+            .iter()
+            .find(|(n, _)| *n == other_name.as_str())
+            .map(|(_, f)| f)
+            .ok_or_else(|| format!("Unknown film '{other_name}'. Use --list"))?;
+        let mine = shot_facts(film, &fmt)?;
+        let theirs = shot_facts(other, &fmt)?;
+        println!(
+            "{}",
+            compare_json(&name, film, &mine, other_name, other, &theirs)
+        );
+        return Ok(());
+    }
+    let (layer, clean) = match pass.as_str() {
+        "shaded" => (0, false),
+        "clean" => (0, true),
+        "wire" => (1, false),
+        "depth" => (2, false),
+        "ids" => (3, false),
+        "ref" => (0, false),
+        p => {
+            return Err(format!(
+                "Unknown pass '{p}' (shaded, clean, wire, depth, ids, ref)"
+            ));
+        }
+    };
+    let ref_pass = pass == "ref";
+    let (first, count) = if let Some(n) = shot {
+        range_for_shot(film, n, frames, start)?
+    } else {
+        let s = start.unwrap_or(0);
+        (s, frames.unwrap_or(total.saturating_sub(s)))
+    };
+    if first >= total || count < 1 || count > total - first {
+        return Err("Check frame range".into());
+    }
+    if !have("ffmpeg") {
+        return Err("ffmpeg not found on PATH (needs libx264)".into());
+    }
+    let (codec, pre, mut post) = encoder_plan(&eo)?;
+    let mut vf_parts: Vec<String> = Vec::new();
+    if let Some(s) = active_style {
+        if let Some(vf) = style_vf(s) {
+            vf_parts.push(vf.to_string());
+        }
+    }
+    if let Some(lut) = &lut_path {
+        if !Path::new(lut).is_file() {
+            return Err(format!("LUT file not found: {lut}"));
+        }
+        vf_parts.push(format!("lut3d='{}'", escape_subtitles_path(lut)));
+    }
+    if let Some(sub) = &subtitles {
+        if !Path::new(sub).is_file() {
+            return Err(format!("Subtitles file not found: {sub}"));
+        }
+        vf_parts.push(format!("subtitles='{}'", escape_subtitles_path(sub)));
+    }
+    if burnin {
+        let n = shot.unwrap_or(1);
+        if let Ok(facts) = shot_facts(film, &fmt) {
+            if let Some(f) = facts.get((n - 1) as usize) {
+                let focal = f.focal_mm.round() as i64;
+                let static_part = format!("{name} · Shot {n} · {focal}mm · frame ");
+                let esc = static_part
+                    .replace('\\', "\\\\")
+                    .replace(':', "\\:")
+                    .replace('\'', "\\'");
+                vf_parts.push(format!(
+                    "drawtext=text='{esc}%{{frame_num}}':x=24:y=h-64:fontsize=28:fontcolor=white:box=1:boxcolor=black@0.45"
+                ));
+            }
+        }
+    }
+    if !vf_parts.is_empty() && codec != "h264_vulkan" {
+        // Photographic grade and/or burned subtitles in ffmpeg; the Vulkan path owns its -vf (format/hwupload).
+        post.splice(0..0, ["-vf".to_string(), vf_parts.join(",")]);
+    } else if !vf_parts.is_empty() {
+        eprintln!(
+            "Note: --grade/--style/--lut/--subtitles filters are skipped with the Vulkan encoder."
+        );
+    }
+    if social && codec != "h264_vulkan" {
+        // Cap the bitrate for upload limits while keeping constant quality below the cap.
+        post.extend(
+            ["-maxrate", "20M", "-bufsize", "40M"]
+                .iter()
+                .map(|s| s.to_string()),
+        );
+    }
+    if !encoder_listed(codec) {
+        return Err(format!(
+            "This ffmpeg build has no {codec}. Try another --encoder."
+        ));
+    }
+
+    let secs_total = count as f64 / film.fps as f64;
+    if fmt.w <= fmt.h && secs_total > 180.0 {
+        eprintln!("Note: {secs_total:.0} s is longer than 3 minutes, the YouTube Shorts limit.");
+    }
+    if safe_zones && fmt.h <= fmt.w {
+        eprintln!("Note: --safe-zones only applies to vertical formats; ignored.");
+    }
+    let safe_zones = safe_zones && fmt.h > fmt.w;
+    if let Some(a) = &audio {
+        if !Path::new(a).is_file() {
+            return Err(format!("Audio file not found: {a}"));
+        }
+    }
+    let shadow_map = match shadows.as_str() {
+        "plane" => false,
+        "map" => true,
+        s => return Err(format!("Unknown --shadows '{s}' (plane, map)")),
+    };
+    let shadow_px: u32 = shadow_res
+        .parse()
+        .map_err(|_| "--shadow-res must be an integer from 256 to 8192")?;
+    if !(256..=8192).contains(&shadow_px) {
+        return Err("--shadow-res must be an integer from 256 to 8192".into());
+    }
+
+    let adapter_kind = probe_adapter_kind(&backend_arg, renderer == "cpu");
+    let budget = render::Budget::resolve(vram_gb, adapter_kind);
+    let shadow_map_eff = shadow_map && !budget.planar_only;
+    if shadow_map && budget.planar_only && renderer != "cpu" {
+        eprintln!(
+            "Note: shadow maps are off on budget tier {}; using planar shadows.",
+            budget.label()
+        );
+    }
+    let shadow_px_eff = shadow_px.min(budget.shadow_cap);
+    if shadow_map_eff && shadow_px > budget.shadow_cap && renderer != "cpu" {
+        eprintln!(
+            "Note: shadow resolution capped to {} on budget tier {}.",
+            budget.shadow_cap,
+            budget.label()
+        );
+    }
+    let software_adapter = adapter_kind == Some(render::GpuKind::Software);
+    let (mut backend, adapter, active_max) = match renderer.as_str() {
+        "cpu" => {
+            let (b, a) = cpu_backend(count);
+            (b, a, render::MAX_TRIANGLES)
+        }
+        "gpu" => {
+            let (b, a) = gpu_backend(&backend_arg, shadow_map_eff, shadow_px_eff, fmt.w, fmt.h)?;
+            (b, a, budget.max_triangles)
+        }
+        "auto" if software_adapter => {
+            eprintln!("Note: software adapter detected; using the CPU rasteriser.");
+            let (b, a) = cpu_backend(count);
+            (b, a, render::MAX_TRIANGLES)
+        }
+        "auto" => match gpu_backend(&backend_arg, shadow_map_eff, shadow_px_eff, fmt.w, fmt.h) {
+            Ok((b, a)) => (b, a, budget.max_triangles),
+            Err(e) => {
+                eprintln!("GPU unavailable: {e}\nRetrying on the CPU.");
+                let (b, a) = cpu_backend(count);
+                (b, a, render::MAX_TRIANGLES)
+            }
+        },
+        r => return Err(format!("Unknown renderer '{r}' (auto, gpu, cpu)")),
+    };
+    let asset_budget = match &backend {
+        Backend::Cpu(_) => vram_gb.map(|g| render::Budget::resolve(Some(g), None)),
+        #[cfg(feature = "gpu")]
+        Backend::Gpu(_) => Some(budget),
+    };
+    build_assets(false, asset_budget)?;
+    let kind = if matches!(backend, Backend::Cpu(_)) {
+        "cpu"
+    } else {
+        "gpu"
+    };
+    let shadow_kind = if shadow_map_eff && kind == "gpu" {
+        "map"
+    } else {
+        "plane"
+    };
+    if shadow_map && kind == "cpu" {
+        eprintln!("Shadow map needs the GPU renderer; using planar shadows on the CPU.");
+    }
+    eprintln!(
+        "Renderer: {kind} / {adapter}; encoder: {codec}; shadows: {shadow_kind}; triangle cap {active_max}"
+    );
+
+    let preset_name = preset.clone().unwrap_or_else(|| "guide".to_string());
+    let size_arg = format!("{}x{}", fmt.w, fmt.h);
+    let out = if pack {
+        out.unwrap_or_else(|| format!("renders/{name}-ai-reference.zip"))
+    } else {
+        out.unwrap_or_else(|| format!("renders/{name}/{name}-{preset_name}.mp4"))
+    };
+    let render_out = if pack {
+        Path::new(&out)
+            .with_extension("mp4")
+            .to_string_lossy()
+            .to_string()
+    } else {
+        out.clone()
+    };
+    if let Some(dir) = Path::new(&render_out).parent() {
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    let pack_data = if pack {
+        let all_facts = shot_facts(film, &fmt)?;
+        let end = first + count;
+        let facts: Vec<ShotFacts> = all_facts
+            .into_iter()
+            .filter(|f| f.end_frame >= first && f.start_frame < end)
+            .collect();
+        let seconds = count as f64 / film.fps as f64;
+        Some((
+            facts_json(&name, film, &facts, active_style.unwrap_or("none")),
+            prompt_text(&facts, film.fps, active_style),
+            pack_readme(&name, seconds, facts.len(), fmt.w, fmt.h),
+        ))
+    } else {
+        None
+    };
+
+    let score_path: Option<String> = if score_flag {
+        let p = Path::new(&render_out)
+            .with_extension("wav")
+            .to_string_lossy()
+            .to_string();
+        let lengths: Vec<u32> = film.shots.iter().map(|s| s.length).collect();
+        score::write_wav(
+            &p,
+            &score::synth_score(&lengths, film.fps),
+            score::SAMPLE_RATE,
+        )?;
+        Some(p)
+    } else {
+        None
+    };
+    let effective_audio = audio.clone().or(score_path);
+    let t0 = std::time::Instant::now();
+    // GPU frames come back as RGBA and go to ffmpeg untouched; the CPU rasteriser writes RGB24.
+    let in_fmt = if kind == "gpu" { "rgba" } else { "rgb24" };
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error"])
+        .args(&pre)
+        .args(["-f", "rawvideo", "-pix_fmt", in_fmt, "-s", &size_arg, "-r"])
+        .arg(film.fps.to_string())
+        .args(["-i", "-"]);
+    match &effective_audio {
+        Some(a) => {
+            cmd.args(["-i", a.as_str()]);
+        }
+        None => {
+            cmd.arg("-an");
+        }
+    }
+    cmd.args(&post);
+    if effective_audio.is_some() {
+        // apad + shortest: the video length decides, a shorter audio track is padded with silence.
+        cmd.args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-af",
+            "apad",
+            "-shortest",
+        ]);
+    }
+    cmd.args(["-movflags", "+faststart"])
+        .arg(&render_out)
+        .stdin(Stdio::piped());
+    let mut ff = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+    let mut stdin = ff.stdin.take().ok_or("No ffmpeg stdin")?;
+    let pipe = |stdin: &mut std::process::ChildStdin, buf: &[u8]| {
+        stdin
+            .write_all(buf)
+            .map_err(|e| format!("Could not pipe frame to ffmpeg: {e}"))
+    };
+
+    match &mut backend {
+        #[cfg(feature = "gpu")]
+        Backend::Gpu(g) => {
+            // Producer thread builds scenes while the GPU renders and ffmpeg encodes.
+            thread::scope(|sc| -> Result<(), String> {
+                let (tx, rx) = std::sync::mpsc::sync_channel::<
+                    Result<(render::Cam, Vec<scene::Face>), String>,
+                >(budget.queue_depth());
+                sc.spawn(move || {
+                    for k in 0..count {
+                        let r = render::sample(film, first + k, layer, clean, &fmt, active_max);
+                        let stop = r.is_err();
+                        if tx.send(r).is_err() || stop {
+                            break;
+                        }
+                    }
+                });
+                let mut scratch: Vec<u8> = Vec::new();
+                let mut delivered: u32 = 0;
+                let mut sink = |d: &[u8]| -> Result<(), String> {
+                    let frame_no = first + delivered;
+                    delivered += 1;
+                    if ref_pass || safe_zones {
+                        scratch.clear();
+                        scratch.extend_from_slice(d);
+                        if ref_pass {
+                            let local = segment_local_frame(frame_no, &starts);
+                            apply_blurmove(&mut scratch, fmt.w, fmt.h, 4, local.is_multiple_of(4));
+                        }
+                        if safe_zones {
+                            safe_overlay(&mut scratch, fmt.w, fmt.h, 4);
+                        }
+                        pipe(&mut stdin, &scratch)
+                    } else {
+                        pipe(&mut stdin, d)
+                    }
+                };
+                for _ in 0..count {
+                    let (cam, faces) = rx
+                        .recv()
+                        .map_err(|_| "Scene sampler stopped".to_string())??;
+                    g.render(&cam, &faces, &mut sink)?;
+                }
+                g.finish(&mut sink)
+            })?;
+        }
+        Backend::Cpu(rasters) => {
+            let workers = rasters.len();
+            let mut i = 0u32;
+            while i < count {
+                let n = workers.min((count - i) as usize);
+                let results: Vec<Result<(), String>> = thread::scope(|sc| {
+                    let handles: Vec<_> = rasters
+                        .iter_mut()
+                        .take(n)
+                        .enumerate()
+                        .map(|(k, r)| {
+                            let f = first + i + k as u32;
+                            sc.spawn(move || -> Result<(), String> {
+                                let (cam, faces) =
+                                    render::sample(film, f, layer, clean, &fmt, active_max)?;
+                                r.frame(&cam, &faces);
+                                Ok(())
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|_| Err("worker panicked".into())))
+                        .collect()
+                });
+                for r in results {
+                    r?;
+                }
+                let base = first + i;
+                for (k, r) in rasters.iter_mut().take(n).enumerate() {
+                    if ref_pass {
+                        let local = segment_local_frame(base + k as u32, &starts);
+                        apply_blurmove(&mut r.rgb, fmt.w, fmt.h, 3, local.is_multiple_of(4));
+                    }
+                    if safe_zones {
+                        safe_overlay(&mut r.rgb, fmt.w, fmt.h, 3);
+                    }
+                    pipe(&mut stdin, &r.rgb)?;
+                }
+                i += n as u32;
+            }
+        }
+    }
+    drop(stdin);
+    let status = ff.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("ffmpeg failed".into());
+    }
+    if stills || contact_sheet {
+        extract_stills(film, &fmt, &render_out, first, count)?;
+    }
+    if shot_packs {
+        extract_shot_packs(film, &fmt, &render_out, first, count, active_style)?;
+    }
+    if contact_sheet {
+        make_contact_sheet(film, &render_out, first, count)?;
+    }
+    if pack {
+        let (facts_s, prompt_s, readme_s) =
+            pack_data.ok_or_else(|| "internal error: pack data missing".to_string())?;
+        let video = fs::read(&render_out).map_err(|e| e.to_string())?;
+        let entries = vec![
+            ("reference.mp4".to_string(), video),
+            ("prompt.txt".to_string(), prompt_s.into_bytes()),
+            ("scene-facts.json".to_string(), facts_s.into_bytes()),
+            ("README.txt".to_string(), readme_s.into_bytes()),
+        ];
+        fs::write(&out, stored_zip(&entries)).map_err(|e| e.to_string())?;
+        let _ = fs::remove_file(&render_out);
+        let secs = t0.elapsed().as_secs_f64();
+        println!("{out}  ({count} frames, {secs:.2}s, {kind})");
+        return Ok(());
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    let lut_is_set = lut_path.is_some();
+    let tier_label = if kind == "gpu" {
+        budget.label().to_string()
+    } else {
+        "cpu".to_string()
+    };
+    let json = format!(
+        "{{\n  \"film\": \"{name}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"pass\": \"{pass}\",\n  \"renderer\": \"{kind}\",\n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"shadows\": \"{shadow_kind}\",\n  \"preset\": \"{preset_name}\",\n  \"size\": \"{size_arg}\",\n  \"budget_tier\": \"{}\",\n  \"triangle_cap\": {active_max},\n  \"grade\": {grade},\n  \"score\": {score_flag},\n  \"lut\": {lut_is_set},\n  \"style\": \"{}\",\n  \"export_seconds\": {secs:.3}\n}}\n",
+        film.fps,
+        adapter.replace('"', "'"),
+        tier_label,
+        active_style.unwrap_or("none")
+    );
+    let _ = fs::write(Path::new(&out).with_extension("json"), json);
+    println!("{out}  ({count} frames, {secs:.2}s, {kind})");
+    Ok(())
+}
