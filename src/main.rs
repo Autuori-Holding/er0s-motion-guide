@@ -8,8 +8,11 @@ mod face;
 mod film;
 mod films;
 #[cfg(feature = "gpu")]
+mod gltf;
 mod gpu;
 mod ir;
+#[allow(dead_code)]
+mod media;
 mod math;
 mod mesh;
 mod motion3;
