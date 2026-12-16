@@ -49,6 +49,9 @@ button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: .45; }
 svg { display: block; }
 .sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+/* Author display rules (flex on the overlays) would otherwise override the
+   hidden attribute and leave both overlays painted over the frame. */
+[hidden] { display: none !important; }
 .mono { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 .dim { color: var(--text-3); }
 

@@ -94,7 +94,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         }
     }
     let film = film.ok_or("edit needs a film name: er0s-motion-guide edit <film>")?;
-    let editor = Editor::new(&film, size, extra)?;
+    let editor = Arc::new(Editor::new(&film, size, extra)?);
     let (frames, fps) = {
         let cur = editor.current();
         (cur.frames, cur.fps)
@@ -121,21 +121,29 @@ impl Editor {
         self.cur.lock().unwrap()
     }
 
-    pub fn serve(&self, port: u16) -> Result<(), String> {
+    pub fn serve(self: &Arc<Self>, port: u16) -> Result<(), String> {
         let listener =
             TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e}"))?;
+        // One thread per connection. A browser holds several sockets open and
+        // may stall reading one of them; a sequential loop then starves every
+        // other request, page included. The write timeout bounds a stalled
+        // client, never the handler.
         for stream in listener.incoming() {
             match stream {
                 Ok(mut s) => {
-                    let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
-                    if let Err(e) = self.handle(&mut s) {
-                        let _ = respond(
-                            &mut s,
-                            "500 Internal Server Error",
-                            "text/plain; charset=utf-8",
-                            e.as_bytes(),
-                        );
-                    }
+                    let editor = Arc::clone(self);
+                    std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                        let _ = s.set_write_timeout(Some(Duration::from_secs(30)));
+                        if let Err(e) = editor.handle(&mut s) {
+                            let _ = respond(
+                                &mut s,
+                                "500 Internal Server Error",
+                                "text/plain; charset=utf-8",
+                                e.as_bytes(),
+                            );
+                        }
+                    });
                 }
                 Err(e) => eprintln!("studio: {e}"),
             }
