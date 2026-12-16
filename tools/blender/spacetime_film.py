@@ -722,7 +722,27 @@ def compositor():
 def render():
     scene = bpy.context.scene
     scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
+    # GPU first (this machine has an RTX): a CPU render at full threads cooks
+    # the laptop for hours. OPTIX, then CUDA, then CPU as last resort.
+    gpu_ok = False
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        for kind in ("OPTIX", "CUDA"):
+            try:
+                prefs.compute_device_type = kind
+                prefs.get_devices()
+                hits = [d for d in prefs.devices if d.type == kind]
+                if hits:
+                    for d in prefs.devices:
+                        d.use = d.type == kind
+                    gpu_ok = True
+                    print("cycles device:", kind, hits[0].name)
+                    break
+            except Exception as e:
+                print(kind, "unavailable:", e)
+    except Exception as e:
+        print("GPU setup failed:", e)
+    scene.cycles.device = "GPU" if gpu_ok else "CPU"
     scene.cycles.samples = SAMPLES
     scene.cycles.use_denoising = True
     scene.cycles.max_bounces = 4
