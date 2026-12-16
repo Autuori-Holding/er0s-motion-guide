@@ -1,0 +1,65 @@
+{
+  "schema": "cozyclay.motion-spec.v1",
+  "fps": 24,
+  "frames": 48,
+  "label": "wave",
+  "idle": false,
+  "auto": false,
+  "flow": false,
+  "fix": false,
+  "keys": [
+    {
+      "f": 0,
+      "set": {
+        "root": [0.0, 1.03, 0.0],
+        "yaw": 0.0,
+        "foot_l": [0.1, 0.087, 0.0],
+        "foot_r": [-0.1, 0.087, 0.0],
+        "fyaw_l": 0.0,
+        "fyaw_r": 0.0,
+        "knee_l": [0.0, 0.0, 1.0],
+        "knee_r": [0.0, 0.0, 1.0],
+        "arm_rest": 72.0,
+        "arm_hang": 1.0,
+        "armw_r": 1.0,
+        "hand_r": [0.28, 1.25, 0.22],
+        "elbow_r": [0.5, -0.6, -0.3],
+        "fingers_r": { "relaxed": 1.0 },
+        "aswing_l": 0.0,
+        "abend_l": 10.0
+      }
+    },
+    {
+      "f": 12,
+      "set": {
+        "hand_r": [0.34, 1.62, 0.26],
+        "wflex_r": 12.0,
+        "aswing_l": 8.0
+      }
+    },
+    {
+      "f": 24,
+      "set": {
+        "hand_r": [0.2, 1.58, 0.24],
+        "wflex_r": -10.0,
+        "aswing_l": -6.0
+      }
+    },
+    {
+      "f": 36,
+      "set": {
+        "hand_r": [0.34, 1.62, 0.26],
+        "wflex_r": 12.0,
+        "aswing_l": 8.0
+      }
+    },
+    {
+      "f": 47,
+      "set": {
+        "hand_r": [0.28, 1.25, 0.22],
+        "wflex_r": 0.0,
+        "aswing_l": 0.0
+      }
+    }
+  ]
+}

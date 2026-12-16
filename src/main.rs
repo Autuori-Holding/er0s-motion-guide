@@ -12,6 +12,7 @@ mod gpu;
 mod ir;
 mod math;
 mod mesh;
+mod motion3;
 mod project;
 mod render;
 mod scene;
@@ -1439,6 +1440,7 @@ fn mcp_tools() -> serde_json::Value {
         {"name": "compare_films", "description": "Compare two films shot by shot (focal length, size, camera movement) as JSON with a diffs list.", "inputSchema": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}, "annotations": ro},
         {"name": "export_usd", "description": "Write one shot's camera as an animated USDA UsdGeomCamera layer.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}, "path": {"type": "string"}}, "required": ["film", "path"]}, "annotations": write},
         {"name": "export_otio", "description": "Write the film's shot list as an OpenTimelineIO cut list.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "path": {"type": "string"}}, "required": ["film", "path"]}, "annotations": write},
+        {"name": "compile_take", "description": "Compile a CozyClay motion spec (cozyclay.motion-spec.v1) into a cozyclay.take.v3 JSON on the X Bot or Y Bot rig. Optional out path writes the take to a file.", "inputSchema": {"type": "object", "properties": {"spec": {"type": "object"}, "rig": {"type": "string"}, "placement": {"type": "string"}, "out": {"type": "string"}}, "required": ["spec"]}, "annotations": write},
     ]})
 }
 
@@ -1669,6 +1671,35 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
                 path.to_string(),
                 "--info".to_string(),
             ])
+        }
+        "compile_take" => {
+            let spec = args.get("spec").ok_or("compile_take needs spec (object)")?;
+            let rig = args
+                .get("rig")
+                .and_then(|v| v.as_str())
+                .unwrap_or("x-bot-tpose");
+            let placement = motion3::parse_placement(
+                args.get("placement")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("0,0,0,0"),
+            )?;
+            let take = motion3::compile_take(spec, rig, placement)?;
+            if let Some(path) = args.get("out").and_then(|v| v.as_str()) {
+                if let Some(dir) = Path::new(path).parent() {
+                    if !dir.as_os_str().is_empty() {
+                        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+                    }
+                }
+                let body = serde_json::to_string_pretty(&take).map_err(|e| e.to_string())?;
+                fs::write(path, format!("{body}\n")).map_err(|e| e.to_string())?;
+                Ok(format!(
+                    "Take: {path} ({} frames, {} bones, rig {rig})",
+                    take["frameCount"].as_u64().unwrap_or(0),
+                    take["bones"].as_array().map(|a| a.len()).unwrap_or(0)
+                ))
+            } else {
+                serde_json::to_string(&take).map_err(|e| e.to_string())
+            }
         }
         other => Err(format!("Unknown tool '{other}'")),
     }
@@ -2986,6 +3017,9 @@ fn run() -> Result<(), String> {
     ) = (false, false, false, false, false, false, false);
     let mut otio_path: Option<String> = None;
     let mut usd_path: Option<String> = None;
+    let mut take_path: Option<String> = None;
+    let mut rig = "x-bot-tpose".to_string();
+    let mut placement_arg: Option<String> = None;
     let mut aspect: Option<String> = None;
     let mut depth_curve: Option<String> = None;
     let mut depth_range_arg: Option<String> = None;
@@ -3074,6 +3108,9 @@ fn run() -> Result<(), String> {
             }
             "--otio" => otio_path = Some(val("--otio")?),
             "--usd" => usd_path = Some(val("--usd")?),
+            "--take" => take_path = Some(val("--take")?),
+            "--rig" => rig = val("--rig")?,
+            "--placement" => placement_arg = Some(val("--placement")?),
             "--aspect" => aspect = Some(val("--aspect")?),
             "--depth-curve" => depth_curve = Some(val("--depth-curve")?),
             "--depth-range" => depth_range_arg = Some(val("--depth-range")?),
@@ -3134,6 +3171,26 @@ fn run() -> Result<(), String> {
     };
     if mcp_mode {
         return run_mcp(all);
+    }
+    if let Some(spec_file) = &take_path {
+        let text = fs::read_to_string(spec_file)
+            .map_err(|e| format!("Could not read spec {spec_file}: {e}"))?;
+        let spec: serde_json::Value =
+            serde_json::from_str(&text).map_err(|e| format!("Bad spec JSON: {e}"))?;
+        let placement = motion3::parse_placement(placement_arg.as_deref().unwrap_or("0,0,0,0"))?;
+        let take = motion3::compile_take(&spec, &rig, placement)?;
+        let path = out.clone().unwrap_or_else(|| "take.json".to_string());
+        if let Some(dir) = Path::new(&path).parent() {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+        }
+        let body = serde_json::to_string_pretty(&take).map_err(|e| e.to_string())?;
+        fs::write(&path, format!("{body}\n")).map_err(|e| e.to_string())?;
+        let frames = take["frameCount"].as_u64().unwrap_or(0);
+        let bones = take["bones"].as_array().map(|a| a.len()).unwrap_or(0);
+        eprintln!("Take: {path} ({frames} frames, {bones} bones, rig {rig})");
+        return Ok(());
     }
     if let Some(video) = &ingest_path {
         if name.is_some() {
@@ -4072,7 +4129,7 @@ mod tests {
         let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
         let resp = mcp_handle(&list, &all).unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 13);
+        assert_eq!(tools.len(), 14);
         assert!(tools.iter().any(|t| t["name"] == "render_film"));
         let bad = json!({"jsonrpc": "2.0", "id": 3, "method": "nope/method"});
         let resp = mcp_handle(&bad, &all).unwrap();

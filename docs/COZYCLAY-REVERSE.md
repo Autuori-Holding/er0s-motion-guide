@@ -38,7 +38,8 @@ cloned shallow into `/tmp/opencode/CozyClay`.
 | `camera-move.js`, `shot.js` (`deriveShot`) | `derive_shot`, `classify_move`, `move_sequence_phrase` | `camera`, `camera_move`, `camera_label` in facts and prompt | `camera_move_vocabulary` |
 | `studio-export-framing.js` | `export_sample_frames`, `sample_spans`, `landing`, `export_framing` | `export_framing` in `--describe` / `scene-facts.json` | `export_framing_samples_and_spans` |
 | `otio.js` | OTIO schema fields (`effects`, `markers`, `metadata`) | `--otio`, MCP `export_otio` | `starter_facts_prompt_and_otio_are_consistent` |
-| `tool-handlers.mjs` | MCP tools `export_usd`, `export_otio`, `render_film` pack/aspect/depth options | `--mcp` | `mcp_dispatch_covers_core_methods` |
+| `tool-handlers.mjs` | MCP tools `export_usd`, `export_otio`, `compile_take`, `render_film` pack/aspect/depth options | `--mcp` | `mcp_dispatch_covers_core_methods` |
+| `motion3/compiler/{math,skeleton,channels,pose,limbs}.js`, `motion3/take.js`, `motion3/rigs/*.json` | `src/motion3.rs`: spec parse, PCHIP channel bake, FK/IK pose, feet, spine, head, wrists, fingers, `bakeTake` | `--take spec.json --rig x-bot-tpose --placement x,y,z,yaw --out take.json`, MCP `compile_take` | `compile_take_writes_v3_arrays`, `example_spec_compiles` |
 
 ## Not ported (browser-only or studio state)
 
@@ -52,16 +53,27 @@ cloned shallow into `/tmp/opencode/CozyClay`.
 - `render-passes.js` glass/veil material override: the Rust engine has no
   transparent materials.
 - `tool-handlers.mjs` live Studio actions (`run_action` and the live hub): the
-  Rust MCP server keeps its own 13 tools.
+  Rust MCP server keeps its own 14 tools.
+- `motion3` beyond keyed channels: skills (`use`), anchors, props, fits,
+  objects, walk generators, flow/overlap, idle, auto rules, fixes and QA are
+  not ported; `arm_hang` uses the full hang without the thigh-clearance
+  reduction (body fit JSON not ported).
 
 ## Verification
 
-- `cargo test --offline --no-default-features`: 86 passed.
-- `cargo test --offline` (GPU feature): 89 passed.
+- `cargo test --offline --no-default-features`: 92 passed.
+- `cargo test --offline` (GPU feature): 95 passed.
 - `cargo clippy --offline --all-targets --no-default-features -- -D warnings`:
   clean.
 - `cargo clippy --offline --all-targets -- -D warnings`: clean.
 - Live checks: `--prompt`, `--describe` (with `in_frame` and
   `export_framing`), `--usd`, `--otio`, `--pass depth --depth-curve log`,
   `--pass normal`, `--pack` (zip with 4 files), `--shot-packs` (zip
-  `cozyclay-shot-1-wide.zip` with folder `1-wide`), `--aspect 9:16`.
+  `cozyclay-shot-1-wide.zip` with folder `1-wide`), `--aspect 9:16`,
+  `--take examples/motion-spec.json`.
+- Reference comparison: the same spec compiled with CozyClay's own
+  `compileMotion` + `bakeTake` in Node matches the Rust take to 7e-15 on
+  `rot` and 0 on `hips` (simple pose, and a spec with spine/head/feet/IK
+  arm/wrists/fingers with `arm_hang: 0`). With `arm_hang: 1` the LeftForeArm
+  differs by 0.053 quaternion component because the thigh-clearance body fit
+  is not ported.
