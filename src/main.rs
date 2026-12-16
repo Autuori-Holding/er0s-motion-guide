@@ -16,11 +16,14 @@ mod media;
 mod mesh;
 mod motion3;
 mod project;
+mod projectrender;
 mod render;
 mod scene;
 mod score;
 mod shotqa;
 mod skeleton;
+
+use media::{EncoderOpts, FfmpegMedia, MediaBackend};
 
 use std::io::Write;
 use std::process::{Command, Stdio};
@@ -92,13 +95,7 @@ fn main() {
 }
 
 fn have(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    FfmpegMedia.tool_ok(tool)
 }
 
 /// Tint the areas that phone UIs cover: top bar, caption and buttons at the bottom, action rail on the right.
@@ -121,128 +118,13 @@ fn safe_overlay(buf: &mut [u8], w: usize, h: usize, ch: usize) {
 }
 
 fn encoder_listed(enc: &str) -> bool {
-    Command::new("ffmpeg")
-        .args(["-hide_banner", "-encoders"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(enc))
-        .unwrap_or(false)
-}
-
-struct EncoderOpts {
-    encoder: String,
-    x264_preset: String,
-    crf: String,
-    nv_preset: String,
-    nv_cq: String,
-    nv_tune: String,
-    vk_qp: String,
+    FfmpegMedia.encoder_listed(enc)
 }
 
 /// Returns (ffmpeg codec name, args before the input, args after the input).
 fn encoder_plan(o: &EncoderOpts) -> Result<(&'static str, Vec<String>, Vec<String>), String> {
-    let s = |x: &[&str]| x.iter().map(|t| t.to_string()).collect::<Vec<String>>();
-    match o.encoder.as_str() {
-        "x264" => {
-            const P: [&str; 9] = [
-                "ultrafast",
-                "superfast",
-                "veryfast",
-                "faster",
-                "fast",
-                "medium",
-                "slow",
-                "slower",
-                "veryslow",
-            ];
-            if !P.contains(&o.x264_preset.as_str()) {
-                return Err("--x264-preset must be ultrafast ... veryslow".into());
-            }
-            let crf: u32 = o
-                .crf
-                .parse()
-                .map_err(|_| "--crf must be an integer from 0 to 51")?;
-            if crf > 51 {
-                return Err("--crf must be an integer from 0 to 51".into());
-            }
-            Ok((
-                "libx264",
-                vec![],
-                s(&[
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    &o.x264_preset,
-                    "-crf",
-                    &o.crf,
-                    "-pix_fmt",
-                    "yuv420p",
-                ]),
-            ))
-        }
-        "nvenc" | "nv" => {
-            let cq: f32 = o
-                .nv_cq
-                .parse()
-                .map_err(|_| "--nv-cq must be a number from 1 to 51")?;
-            if !(1.0..=51.0).contains(&cq) {
-                return Err("--nv-cq must be from 1 (best) to 51".into());
-            }
-            if !["p1", "p2", "p3", "p4", "p5", "p6", "p7"].contains(&o.nv_preset.as_str()) {
-                return Err("--nv-preset must be p1 (fastest) to p7 (best quality)".into());
-            }
-            if !["hq", "ll", "ull", "lossless"].contains(&o.nv_tune.as_str()) {
-                return Err("--nv-tune must be hq, ll, ull or lossless".into());
-            }
-            // Constant-quality VBR: rc vbr + cq + b:v 0, with AQ and lookahead.
-            Ok((
-                "h264_nvenc",
-                vec![],
-                s(&[
-                    "-c:v",
-                    "h264_nvenc",
-                    "-preset",
-                    &o.nv_preset,
-                    "-tune",
-                    &o.nv_tune,
-                    "-rc",
-                    "vbr",
-                    "-cq",
-                    &o.nv_cq,
-                    "-b:v",
-                    "0",
-                    "-spatial-aq",
-                    "1",
-                    "-rc-lookahead",
-                    "32",
-                    "-pix_fmt",
-                    "yuv420p",
-                ]),
-            ))
-        }
-        "vulkan" | "vk" => {
-            let qp: u32 = o
-                .vk_qp
-                .parse()
-                .map_err(|_| "--vk-qp must be an integer from 0 to 255")?;
-            if qp > 255 {
-                return Err("--vk-qp must be an integer from 0 to 255".into());
-            }
-            // Vulkan video encode needs frames uploaded to a Vulkan device as NV12.
-            Ok((
-                "h264_vulkan",
-                s(&["-init_hw_device", "vulkan=vk:0", "-filter_hw_device", "vk"]),
-                s(&[
-                    "-vf",
-                    "format=nv12,hwupload",
-                    "-c:v",
-                    "h264_vulkan",
-                    "-qp",
-                    &o.vk_qp,
-                ]),
-            ))
-        }
-        e => Err(format!("Unknown encoder '{e}' (x264, nvenc, vulkan)")),
-    }
+    let p = FfmpegMedia.encoder_plan(o)?;
+    Ok((p.codec, p.pre_args, p.post_args))
 }
 
 const RESERVED: &[&str] = &[
@@ -523,6 +405,227 @@ fn gpu_backend(
         Err(_) => Err("wgpu initialisation panicked".into()),
     }
 }
+/// Render a saved Project IR v2 document (`--project`, optional external
+/// `--gltf` set piece) to an MP4 with the existing encoders.
+#[allow(clippy::too_many_arguments)]
+fn render_project(
+    project: &str,
+    gltf_path: Option<&str>,
+    out: Option<&str>,
+    start: Option<u32>,
+    frames: Option<u32>,
+    eo: &EncoderOpts,
+    renderer_arg: &str,
+    backend_arg: &str,
+    audio: Option<&str>,
+    vram_gb: Option<f64>,
+) -> Result<(), String> {
+    let mut film = projectrender::ProjectFilm::load(Path::new(project))?;
+    if let Some(p) = gltf_path {
+        let n = film.import_gltf(Path::new(p))?;
+        eprintln!("glTF set: {n} triangles from {p}");
+    }
+    let film_ref = &film;
+    let fmt = render::Format {
+        w: film.doc.render.width as usize,
+        h: film.doc.render.height as usize,
+    };
+    let total = film.total_frames();
+    let first = start.unwrap_or(0);
+    if first >= total {
+        return Err(format!("--start {first} is outside the project ({total} frames)"));
+    }
+    let count = frames.unwrap_or(total - first);
+    if count == 0 || first + count > total {
+        return Err(format!(
+            "--frames needs a count from 1 to {} at --start {first}",
+            total - first
+        ));
+    }
+    let renderer = if renderer_arg == "auto" {
+        film.doc.render.renderer.clone()
+    } else {
+        renderer_arg.to_string()
+    };
+    let budget = render::Budget::resolve(
+        vram_gb,
+        probe_adapter_kind(backend_arg, renderer == "cpu"),
+    );
+    let (mut backend, adapter) = match renderer.as_str() {
+        "cpu" => cpu_backend(count),
+        #[cfg(feature = "gpu")]
+        "gpu" => gpu_backend(backend_arg, false, 2048, fmt.w, fmt.h)?,
+        #[cfg(not(feature = "gpu"))]
+        "gpu" => {
+            return Err("Project IR renderer 'gpu' needs a GPU-enabled build".into());
+        }
+        "auto" => {
+            let adapter_kind = probe_adapter_kind(backend_arg, false);
+            if adapter_kind == Some(render::GpuKind::Software) {
+                eprintln!("Note: software adapter detected; using the CPU rasteriser.");
+                cpu_backend(count)
+            } else {
+                match gpu_backend(backend_arg, false, 2048, fmt.w, fmt.h) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        eprintln!("GPU unavailable: {e}\nRetrying on the CPU.");
+                        cpu_backend(count)
+                    }
+                }
+            }
+        }
+        r => return Err(format!("Unknown renderer '{r}' in the project document")),
+    };
+    let kind = if matches!(backend, Backend::Cpu(_)) {
+        "cpu"
+    } else {
+        "gpu"
+    };
+    eprintln!("Renderer: {kind} / {adapter}; encoder: {}", eo.encoder);
+    let _ = budget;
+    let slug = project_slug(&film.doc.title);
+    let out = if let Some(p) = out {
+        p.to_string()
+    } else {
+        format!("renders/projects/{slug}/{slug}.mp4")
+    };
+    if let Some(dir) = Path::new(&out).parent() {
+        if !dir.as_os_str().is_empty() {
+            fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+    }
+    let (codec, pre, post) = encoder_plan(eo)?;
+    let in_fmt = if kind == "gpu" { "rgba" } else { "rgb24" };
+    let size_arg = format!("{}x{}", fmt.w, fmt.h);
+    let t0 = std::time::Instant::now();
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args(["-y", "-loglevel", "error"])
+        .args(&pre)
+        .args([
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            in_fmt,
+            "-s",
+            &size_arg,
+            "-r",
+        ])
+        .arg(film.doc.fps.to_string())
+        .args(["-i", "-"]);
+    match audio {
+        Some(a) => cmd.args(["-i", a]),
+        None => cmd.arg("-an"),
+    };
+    cmd.args(&post);
+    if audio.is_some() {
+        cmd.args([
+            "-map",
+            "0:v:0",
+            "-map",
+            "1:a:0",
+            "-c:a",
+            "aac",
+            "-b:a",
+            "192k",
+            "-af",
+            "apad",
+            "-shortest",
+        ]);
+    }
+    cmd.args(["-movflags", "+faststart"])
+        .arg(&out)
+        .stdin(Stdio::piped());
+    let mut ff = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+    let mut stdin = ff.stdin.take().ok_or("No ffmpeg stdin")?;
+    let pipe = |stdin: &mut std::process::ChildStdin, buf: &[u8]| {
+        stdin
+            .write_all(buf)
+            .map_err(|e| format!("Could not pipe frame to ffmpeg: {e}"))
+    };
+
+    match &mut backend {
+        #[cfg(feature = "gpu")]
+        Backend::Gpu(g) => {
+            let mut sink = |d: &[u8]| pipe(&mut stdin, d);
+            for frame in first..first + count {
+                let (cam, faces) = film_ref.sample(frame, &fmt)?;
+                g.render(&cam, &faces, &mut sink)?;
+            }
+            g.finish(&mut sink)?;
+        }
+        Backend::Cpu(rasters) => {
+            let workers = rasters.len();
+            let mut i = 0u32;
+            while i < count {
+                let n = workers.min((count - i) as usize);
+                let results: Vec<Result<(), String>> = thread::scope(|sc| {
+                    let handles: Vec<_> = rasters
+                        .iter_mut()
+                        .take(n)
+                        .enumerate()
+                        .map(|(k, r)| {
+                            let frame_no = first + i + k as u32;
+                            sc.spawn(move || -> Result<(), String> {
+                                let (cam, faces) = film_ref.sample(frame_no, &fmt)?;
+                                r.frame(&cam, &faces);
+                                Ok(())
+                            })
+                        })
+                        .collect();
+                    handles
+                        .into_iter()
+                        .map(|h| h.join().unwrap_or_else(|_| Err("worker panicked".into())))
+                        .collect()
+                });
+                for r in results {
+                    r?;
+                }
+                for r in rasters.iter_mut().take(n) {
+                    pipe(&mut stdin, &r.rgb)?;
+                }
+                i += n as u32;
+            }
+        }
+    }
+    drop(stdin);
+    let status = ff.wait().map_err(|e| e.to_string())?;
+    if !status.success() {
+        return Err("ffmpeg failed".into());
+    }
+    let secs = t0.elapsed().as_secs_f64();
+    let json = format!(
+        "{{\n  \"project\": \"{}\",\n  \"frames\": {count},\n  \"fps\": {},\n  \"renderer\": \"{kind}\",\
+         \n  \"adapter\": \"{}\",\n  \"encoder\": \"{codec}\",\n  \"size\": \"{size_arg}\",\
+         \n  \"export_seconds\": {secs:.3}\n}}\n",
+        film.doc.title.replace('"', "'"),
+        film.doc.fps,
+        adapter.replace('"', "'"),
+    );
+    let _ = fs::write(Path::new(&out).with_extension("json"), json);
+    println!("{out}  ({count} frames, {secs:.2}s, {kind})");
+    Ok(())
+}
+
+fn project_slug(title: &str) -> String {
+    let mut out = String::new();
+    for ch in title.chars() {
+        let c = ch.to_ascii_lowercase();
+        if c.is_ascii_alphanumeric() {
+            out.push(c);
+        } else if !out.ends_with('-') {
+            out.push('-');
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() {
+        "scene".to_string()
+    } else {
+        out
+    }
+}
+
 #[cfg(not(feature = "gpu"))]
 fn gpu_backend(
     _backend: &str,
@@ -1775,21 +1878,13 @@ fn run_mcp(all: Vec<(&'static str, film::Film)>) -> Result<(), String> {
 }
 
 /// ffmpeg video-filter chain for a named grade style (`--grade` maps to warm).
-fn style_vf(name: &str) -> Option<&'static str> {
-    match name {
-        "warm" => Some("eq=saturation=1.18:contrast=1.06,vignette=PI/5"),
-        "noir" => Some("eq=saturation=0.25:contrast=1.18,vignette=PI/4"),
-        "pop" => Some("eq=saturation=1.55:contrast=1.08"),
-        "soft" => Some("eq=saturation=0.92:contrast=0.94:gamma=1.08"),
-        _ => None,
-    }
+fn style_vf(name: &str) -> Option<String> {
+    FfmpegMedia.style_filter(name)
 }
 
 /// Escape a path for ffmpeg's `subtitles='path'` filter value.
 fn escape_subtitles_path(p: &str) -> String {
-    p.replace('\\', "/")
-        .replace(':', "\\:")
-        .replace('\'', "\\'")
+    FfmpegMedia.escape_subtitles_path(p)
 }
 
 fn compare_facts(a: &[ShotFacts], b: &[ShotFacts]) -> Vec<String> {
@@ -1840,53 +1935,7 @@ fn compare_json(
 
 /// One-frame test encode per codec, used by `--check` so failures name a reason.
 fn probe_encode(codec: &str) -> String {
-    let plan_name = match codec {
-        "libx264" => "x264",
-        "h264_nvenc" => "nvenc",
-        "h264_vulkan" => "vulkan",
-        other => other,
-    };
-    let opts = EncoderOpts {
-        encoder: plan_name.to_string(),
-        x264_preset: "veryfast".to_string(),
-        crf: "18".to_string(),
-        nv_preset: "p7".to_string(),
-        nv_cq: "18".to_string(),
-        nv_tune: "hq".to_string(),
-        vk_qp: "20".to_string(),
-    };
-    let (_codec, pre, post) = match encoder_plan(&opts) {
-        Ok(p) => p,
-        Err(e) => return format!("plan failed: {e}"),
-    };
-    let out = Command::new("ffmpeg")
-        .args([
-            "-y",
-            "-v",
-            "error",
-            "-f",
-            "lavfi",
-            "-i",
-            "color=c=black:s=320x180:d=0.5:r=25",
-        ])
-        .args(&pre)
-        .args(&post)
-        .args(["-f", "null", "-"])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => "ok".to_string(),
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            err.lines()
-                .last()
-                .unwrap_or("failed")
-                .trim()
-                .chars()
-                .take(140)
-                .collect()
-        }
-        Err(e) => format!("spawn failed: {e}"),
-    }
+    FfmpegMedia.probe_encode(codec)
 }
 
 fn xml_escape(s: &str) -> String {
@@ -3030,6 +3079,8 @@ fn run() -> Result<(), String> {
     let mut lut_path: Option<String> = None;
     let mut reproduce_path: Option<String> = None;
     let mut from_ir_path: Option<String> = None;
+    let mut project_path: Option<String> = None;
+    let mut gltf_path: Option<String> = None;
     let mut reproduce_rounds: u32 = 3;
     let mut ingest_path: Option<String> = None;
     let mut ingest_as: Option<String> = None;
@@ -3105,6 +3156,8 @@ fn run() -> Result<(), String> {
             }
             "--reproduce" => reproduce_path = Some(val("--reproduce")?),
             "--from-ir" => from_ir_path = Some(val("--from-ir")?),
+            "--project" => project_path = Some(val("--project")?),
+            "--gltf" => gltf_path = Some(val("--gltf")?),
             "--rounds" => {
                 reproduce_rounds = val("--rounds")?.parse().map_err(|_| "Bad --rounds")?
             }
@@ -3173,6 +3226,26 @@ fn run() -> Result<(), String> {
     };
     if mcp_mode {
         return run_mcp(all);
+    }
+    if let Some(project) = &project_path {
+        if name.is_some() {
+            return Err("--project does not take a film name".into());
+        }
+        return render_project(
+            project,
+            gltf_path.as_deref(),
+            out.as_deref(),
+            start,
+            frames,
+            &eo,
+            &renderer,
+            &backend_arg,
+            audio.as_deref(),
+            vram_gb,
+        );
+    }
+    if gltf_path.is_some() {
+        return Err("--gltf must be combined with --project".into());
     }
     if let Some(spec_file) = &take_path {
         let text = fs::read_to_string(spec_file)
@@ -3273,11 +3346,6 @@ fn run() -> Result<(), String> {
                 b.shadow_cap,
                 b.initial_decimate()
             );
-        }
-        for enc in ["libx264", "h264_nvenc", "h264_vulkan"] {
-            if encoder_listed(enc) {
-                println!("encode {enc}: {}", probe_encode(enc));
-            }
         }
         for enc in ["libx264", "h264_nvenc", "h264_vulkan"] {
             if encoder_listed(enc) {
