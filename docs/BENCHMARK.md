@@ -44,11 +44,13 @@ Preset nuovo `radente`: verticale 1080x1920 a 30 fps con la camera abbassata a t
 
 | Prova | Esito |
 | --- | --- |
-| Render completo con bloom e nebbia | 2306 fotogrammi, 118,30 s su GPU Vulkan (4 min 34 s di CPU), 360x640, 76,87 s |
-| Pack completo | 2306 fotogrammi, 382,49 s (prima 1049,33 s), zip 23.464.494 byte, SHA-256 `b6990e8e47764879692299a4870c938a8b61de753a340d926626ecca53894d5a` |
+| Render completo con bloom e nebbia | 2306 fotogrammi, 162,65 s su GPU Vulkan, 360x640, 76,87 s |
+| Pack completo | 2306 fotogrammi, 420,21 s (prima 1049,33 s), zip 11.323.494 byte, SHA-256 `41d8ba9fbb6a51a8b057b434fbaa7ae8c92ed1d3537a5ca5d9d743c7f0d57ff0` |
 | Pass misurati su 30 fotogrammi (`tools/bench_pass.sh`) | shaded 2,67 s (11,24 fps), ref 6,08 s (4,93 fps), clean 2,75 s (10,91 fps) |
-| QA SSIM contro il riferimento (`tools/qa_ref.py`) | media 0,6929, minimo 0,5957 a 54,2 s, massimo 0,8993 |
-| SHA-256 del render | `57bd5be015d7c3f08a2119253f13b21f1354e1b9c180ed0a258b21bcce58f9e6` |
+| QA SSIM contro il riferimento (`tools/qa_ref.py`) | media 0,6613, minimo 0,5621 a 54,2 s, massimo 0,8973 |
+| Dettaglio (varianza laplaciana, riferimento prima) | 12 s 1535→2798, 47 s 1613→1913, 63 s 1267→2137, 75 s 1152→1144 |
+| Movimento (differenza media fra fotogrammi a 47 s) | riferimento 2,12, nostro 1,23 (prima 1,03) |
+| SHA-256 del render | `ae5176bafc4283a2de678ab0b4507e64551b51f33152ac62edb1d2499e5245bf` |
 
 Il pack perde tempo nel pass `ref`, che sfoca ogni fotogramma e mette una griglia ogni quattro. Il box blur era un ciclo per pixel su 13 campioni: ora è a finestra scorrevole, con un test che lo confronta al vecchio risultato entro 0,001. Il pack è sceso da 1049,33 s a 382,49 s. Il resto è la catena `cosmic` di ffmpeg, che è il look voluto.
 
@@ -63,6 +65,18 @@ Correzioni dopo il confronto a otto fotogrammi contro il riferimento:
 - La collisione è stata anticipata a 32,9 s con camera più larga e i pianeti già in posizione al taglio.
 
 SSIM medio da 0,6835 a 0,6929, minimo da 0,5835 a 0,5957. Il punto peggiore resta 54,2 s: la galassia del riferimento è vista quasi di taglio, la nostra di faccia.
+
+## Ottavo giro, texture e definizione (16 dicembre)
+
+Ciro ha detto che il riferimento ha texture e animazioni leggibili, mentre il nostro sembra «riggato ma non definito». Misurato: la varianza laplaciana dei nostri fotogrammi era 2-4 volte sotto il riferimento e il movimento fra fotogrammi la metà.
+
+- Disco da 160mila a 300mila particelle, più piccole (0,60 invece di 0,80), con sfarfallio per particella. Galassia: grana ingrandita (0,010-0,026 unità, prima 0,006-0,016, quindi sotto il pixel e spalmata in foschia), 46mila punti nei bracci, 1800 scintille bianche, nucleo meno piatto.
+- Nebbia: la piastra liscia è scesa al 76% e la grana è passata da n/6 a n/3 con punti da 0,62 px.
+- Sole a tre dischi graduati con 96 segmenti e alone ridotto; era un poligono piatto.
+- Chiusura rifatta sul riferimento vero: cielo blu scuro, nube sul piano, etichetta «NEW SUN» ristabilita e «ANOTHER SUN BEGINS» più corta.
+- Catena `cosmic`: gblur 1,0→0,45, unsharp 0,5→0,9, rumore 3→2.
+
+La varianza laplaciana ora è pari o sopra il riferimento a 12, 47, 54, 63, 70 e 75 secondi. L'SSIM scende da 0,6929 a 0,6613 perché la grana cambia i pixel e la somiglianza per pixel non è più il metro giusto: il riferimento è più definito di quanto l'SSIM racconti. Il movimento resta sotto (1,23 contro 2,12) e va alzato nel prossimo giro.
 
 ## La nostra ricreazione
 
