@@ -26,7 +26,7 @@ cargo run --release -- my-film --stills --shot-packs --contact-sheet   # stills,
 cargo run --release -- my-film --map map.svg --describe           # top-down camera-path map plus facts JSON
 cargo run --release -- example.mp4 --ingest --as plaza-template   # analyze a video into a reusable film template
 cargo run --release -- --project examples/cafe.json --out cafe.mp4 # Project IR JSON: built-in characters, scene, moves, clips
-cargo run --release -- --project examples/cafe.json --gltf static.gltf --out cafe.mp4 # same with a glTF model as a character
+cargo run --release -- --project examples/cafe.json --gltf static.gltf --out cafe.mp4 # same with a static glTF set piece
 cargo run --release -- my-film --score --burnin --shot 2          # synth soundtrack + production burn-in
 cargo run --release -- my-film --score                 # synthesized chord-pad soundtrack, muxed in
 cargo run --release -- my-film --shot 2 --burnin       # production-reference burn-in (shot, lens, frame)
@@ -124,9 +124,9 @@ cargo run --release -- cafe-sketch --score --subtitles dialoghi.srt   # 20s sket
 cargo run --release -- demo-reel                                      # plaza cast on the same engine
 ```
 
-Production contracts land in the same direction: `src/project.rs` is the versioned Project IR v2 (project, characters, shots, actions, dialogue, render profile — validated, with the cafe sketch as data in `ProjectDocument::cafe_sketch()`), and `src/projectrender.rs` renders it through the normal camera, environment, clip, CPU/GPU and encode paths. `cargo run --release -- --project examples/cafe.json --out cafe.mp4` is the quick route: describe characters by id/preset, import the real meshes with `--gltf`/`--gltf-bob`, use built-in scenes (`cafe`, `studio`, `exterior`, `empty`, `solid`), camera moves and existing action clips. `src/assets.rs` plus `assets/registry.json` identify every external file by id, license, version, provenance and SHA-256. The first GLB fixture lives at `fixtures/triangle.gltf`.
+Production contracts land in the same direction: `src/project.rs` is the versioned Project IR v2 (project, characters, shots, actions, dialogue, render profile — validated, with the cafe sketch as data in `ProjectDocument::cafe_sketch()`), and `src/projectrender.rs` renders it through the normal camera, environment, clip, CPU/GPU and encode paths. `cargo run --release -- --project examples/cafe.json --out cafe.mp4` is the quick route: describe characters by id/preset, import the real meshes with the `asset` field of a character or with the `--gltf` static set piece, use built-in scenes (`cafe`, `studio`, `exterior`, `empty`, `solid`), camera moves and existing action clips. `src/assets.rs` plus `assets/registry.json` identify every external file by id, license, version, provenance and SHA-256. The first GLB fixture lives at `fixtures/triangle.gltf`.
 
-Not yet built (planned roadmap): the GLB/skinning runtime and BoneDry adapter, free-text story direction, recorded/synthesised character voices with lip-sync audio, and an interactive studio editor. The engine above is the local, deterministic core those layers will drive.
+Static character meshes are imported now: a glTF path in the `asset` field of a character renders as that model, and `--gltf` adds a static set piece. The route to a real rigged character is still planned: GLB skinning/BoneDry adapter, free-text story direction, recorded/synthesised voices with lip-sync audio, and an interactive studio editor.
 
 ## VRAM budgets
 `--vram-gb N` selects a budget tier. Without it, the adapter kind decides (integrated GPUs get Tier C; anything else gets the prudent Tier B).
