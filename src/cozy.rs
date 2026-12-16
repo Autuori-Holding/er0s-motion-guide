@@ -133,6 +133,412 @@ pub fn remap_depth_frame(buf: &mut [u8], ch: usize, dist: f64, near: f64, far: f
 
 const FALLBACK_NAME: &str = "cozyclay-export";
 const MAX_NAME_LENGTH: usize = 180;
+const MAX_CANDIDATES: usize = 10_000;
+
+/// First free name in an export folder: the sanitized name, then `name (1)`,
+/// `name (2)` and so on. Mirrors export-workspace.js findFreeName.
+pub fn free_export_name(name: &str, exists: impl Fn(&str) -> bool) -> String {
+    let base = sanitize_export_name(name);
+    for index in 0..MAX_CANDIDATES {
+        let candidate = if index == 0 {
+            base.clone()
+        } else {
+            collision_name(&base, index)
+        };
+        if !exists(&candidate) {
+            return candidate;
+        }
+    }
+    base
+}
+
+/// Write bytes to a free name in `dir`, like writeBlobToDirectory: a
+/// half-written file is removed on failure.
+pub fn write_export_file(
+    dir: &std::path::Path,
+    name: &str,
+    bytes: &[u8],
+) -> Result<String, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let chosen = free_export_name(name, |candidate| dir.join(candidate).exists());
+    let path = dir.join(&chosen);
+    if let Err(e) = std::fs::write(&path, bytes) {
+        let _ = std::fs::remove_file(&path);
+        return Err(e.to_string());
+    }
+    Ok(chosen)
+}
+
+/// Inclusive non-negative frame range from offscreen-export.js.
+pub fn normalize_frame_range(start: f64, end: f64) -> Result<(u32, u32, u32), String> {
+    if !start.is_finite() || !end.is_finite() {
+        return Err(
+            "Offscreen export needs an inclusive non-negative range of finite frames".into(),
+        );
+    }
+    let s = start.round();
+    let e = end.round();
+    if s < 0.0 || e < s {
+        return Err(format!(
+            "Offscreen export needs an inclusive non-negative range, got {s}..{e}"
+        ));
+    }
+    Ok((s as u32, e as u32, (e - s + 1.0) as u32))
+}
+
+/// Scene document constants from scenes.js.
+pub const TIMELINE_FRAME_FPS: u32 = 24;
+pub const SCENES_VERSION: u32 = 5;
+pub const SCENES_STORAGE_KEY: &str = "cozyclay.scenes.v5";
+pub const SCENES_QUARANTINE_KEY: &str = "cozyclay.scenes.v5.quarantine";
+pub const PREVIOUS_SCENES_STORAGE_KEY: &str = "cozyclay.scenes.v4";
+pub const LEGACY_SCENE_STORAGE_KEY: &str = "cozyclay.scene.v1";
+pub const CHARACTER_MODEL_IDS: [&str; 2] = ["y-bot-tpose", "x-bot-tpose"];
+pub const DEFAULT_CHARACTER_MODEL: &str = "y-bot-tpose";
+pub const NEW_CHARACTER_MODEL: &str = "x-bot-tpose";
+pub const PROXY_FIGURE_MODEL: &str = "proxy-figure";
+pub const POSTURES: [&str; 3] = ["stand", "sit", "lie"];
+
+/// Camera framing presets from stage-startup-defaults.js.
+pub struct CameraPreset {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub distance: f64,
+    pub azimuth: f64,
+    pub elevation: f64,
+    pub fov: f64,
+    pub target_y: f64,
+}
+
+pub const CAMERA_PRESETS: &[CameraPreset] = &[
+    CameraPreset {
+        key: "medium",
+        label: "Medium",
+        distance: 2.6,
+        azimuth: 22.0,
+        elevation: 6.0,
+        fov: 45.0,
+        target_y: 1.35,
+    },
+    CameraPreset {
+        key: "wide",
+        label: "Wide",
+        distance: 7.0,
+        azimuth: 25.0,
+        elevation: 4.0,
+        fov: 38.0,
+        target_y: 1.2,
+    },
+    CameraPreset {
+        key: "closeup",
+        label: "Close-Up",
+        distance: 1.3,
+        azimuth: 16.0,
+        elevation: 2.0,
+        fov: 45.0,
+        target_y: 1.55,
+    },
+    CameraPreset {
+        key: "low",
+        label: "Low Angle",
+        distance: 3.5,
+        azimuth: 20.0,
+        elevation: -14.0,
+        fov: 50.0,
+        target_y: 1.1,
+    },
+    CameraPreset {
+        key: "high",
+        label: "High Angle",
+        distance: 4.5,
+        azimuth: 20.0,
+        elevation: 16.0,
+        fov: 45.0,
+        target_y: 1.1,
+    },
+];
+
+pub fn camera_preset(key: &str) -> Option<&'static CameraPreset> {
+    CAMERA_PRESETS.iter().find(|p| p.key == key)
+}
+
+pub const DEFAULT_CAMERA_POSITION: [f64; 3] = [0.97, 1.62, 2.39];
+pub const CAST_COLOURS: [&str; 4] = ["#8fa8c2", "#a9bf98", "#c79aa6", "#c9b7a4"];
+pub const CLAY: &str = "#ffffff";
+pub const CLAY_B: &str = "#ffffff";
+pub const CLAY_X: &str = "#ffffff";
+pub const GIZMO_HOTKEYS: [(&str, &str); 3] =
+    [("KeyW", "move"), ("KeyE", "rotate"), ("KeyR", "scale")];
+pub const WORKSPACE_LAYOUT_KEY: &str = "cozyclay.workspace-layout.v1";
+
+/// Muted clay colour for untinted block figures after the first.
+pub fn default_character_colour(model: &str, index: usize) -> Option<&'static str> {
+    if model == "x-bot-tpose" && index > 0 {
+        Some(CAST_COLOURS[(index - 1) % CAST_COLOURS.len()])
+    } else {
+        None
+    }
+}
+
+/// Model/role default tint for a cast member.
+pub fn default_character_tint(model: &str, index: usize) -> &'static str {
+    if let Some(c) = default_character_colour(model, index) {
+        c
+    } else if model == "x-bot-tpose" {
+        CLAY_X
+    } else if index == 0 {
+        CLAY
+    } else {
+        CLAY_B
+    }
+}
+
+/// First editor view framing around a subject: target and camera position.
+pub fn editor_frame_for_subject(x: f64, z: f64, scale: f64) -> ([f64; 3], [f64; 3]) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let distance = (3.5 / scale).clamp(2.8, 4.8);
+    let target = [x, 1.05, z];
+    let position = [
+        x + distance * 0.62,
+        target[1] + distance * 0.34,
+        z + distance * 0.78,
+    ];
+    (target, position)
+}
+
+/// Sensor gates and aspect ratios from shot.js.
+pub struct SensorFormat {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+pub const SENSOR_FORMATS: &[SensorFormat] = &[
+    SensorFormat {
+        id: "super16",
+        label: "Super 16",
+        width_mm: 12.52,
+        height_mm: 7.41,
+    },
+    SensorFormat {
+        id: "super35",
+        label: "Super 35",
+        width_mm: 24.89,
+        height_mm: 18.66,
+    },
+    SensorFormat {
+        id: "fullFrame",
+        label: "Full Frame",
+        width_mm: 36.0,
+        height_mm: 24.0,
+    },
+    SensorFormat {
+        id: "65mm",
+        label: "65mm",
+        width_mm: 52.63,
+        height_mm: 23.01,
+    },
+];
+
+pub const DEFAULT_SENSOR_FORMAT: &str = "fullFrame";
+
+pub fn sensor_format(id: &str) -> &'static SensorFormat {
+    SENSOR_FORMATS
+        .iter()
+        .find(|s| s.id == id)
+        .unwrap_or(&SENSOR_FORMATS[2])
+}
+
+pub fn shot_aspect_ratio(key: &str) -> f64 {
+    match key {
+        "16:9" => 16.0 / 9.0,
+        "2.39:1" => 2.39,
+        "9:16" => 9.0 / 16.0,
+        "1:1" => 1.0,
+        "4:3" => 4.0 / 3.0,
+        "12:7" => 12.0 / 7.0,
+        "fal 480P" => 832.0 / 480.0,
+        _ => DEFAULT_ASPECT,
+    }
+}
+
+/// The burned-in slate line, e.g. "MEDIUM SHOT · FRONT · EYE LEVEL · 45MM".
+pub fn slate_line(geom: &ShotGeom) -> String {
+    [
+        geom.size_label.to_uppercase(),
+        geom.view_short.to_uppercase(),
+        geom.level_label.to_uppercase(),
+        format!("{}mm", geom.focal_mm),
+    ]
+    .join(" · ")
+}
+
+/// Up to n frames spread evenly over [lo, hi], both ends included.
+pub fn export_sample_frames(lo: u32, hi: u32, n: usize) -> Vec<u32> {
+    if hi <= lo || n < 2 {
+        return vec![lo];
+    }
+    let count = (n as u32).min(hi - lo + 1);
+    let mut out: Vec<u32> = (0..count)
+        .map(|i| {
+            let v = lo as f64 + (i as f64 * (hi - lo) as f64) / ((count - 1) as f64);
+            v.round() as u32
+        })
+        .collect();
+    out.dedup();
+    out
+}
+
+/// [[first, last], ...] of the sampled frames whose flag is set, consecutive
+/// samples joined.
+pub fn sample_spans(frames: &[u32], flags: &[bool]) -> Vec<[u32; 2]> {
+    let mut spans: Vec<[u32; 2]> = Vec::new();
+    for (i, &frame) in frames.iter().enumerate() {
+        if !flags.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        if i > 0 && flags[i - 1] {
+            if let Some(last) = spans.last_mut() {
+                last[1] = frame;
+            }
+        } else {
+            spans.push([frame, frame]);
+        }
+    }
+    spans
+}
+
+/// How a set of world points lands in the camera: the projection and how much
+/// of its screen box is inside the frame.
+#[derive(Clone, Copy, Debug)]
+pub struct Landing {
+    pub behind: bool,
+    pub cut: bool,
+    pub fraction: Option<f64>,
+    pub screen_fraction: f64,
+}
+
+pub fn landing(points: &[V], cam: &ScreenCam) -> Landing {
+    if points.is_empty() {
+        return Landing {
+            behind: false,
+            cut: false,
+            fraction: Some(0.0),
+            screen_fraction: 0.0,
+        };
+    }
+    let behind = points
+        .iter()
+        .filter(|p| (**p - cam.pos).dot(cam.forward) <= 0.0)
+        .count();
+    if behind == points.len() {
+        return Landing {
+            behind: true,
+            cut: true,
+            fraction: Some(0.0),
+            screen_fraction: 0.0,
+        };
+    }
+    let Some(b) = screen_box(cam, points) else {
+        return Landing {
+            behind: true,
+            cut: true,
+            fraction: None,
+            screen_fraction: 0.0,
+        };
+    };
+    let share = |min: f64, max: f64| -> f64 {
+        if max - min > 1e-6 {
+            ((max.min(1.0) - min.max(-1.0)).max(0.0)) / (max - min)
+        } else if min.abs() <= 1.0 {
+            1.0
+        } else {
+            0.0
+        }
+    };
+    let sx = share(b.x_min, b.x_max);
+    let sy = share(b.y_min, b.y_max);
+    let screen_fraction = sx * sy;
+    if behind > 0 {
+        Landing {
+            behind: true,
+            cut: true,
+            fraction: None,
+            screen_fraction,
+        }
+    } else {
+        Landing {
+            behind: false,
+            cut: sx < 1.0 || sy < 1.0,
+            fraction: Some(screen_fraction),
+            screen_fraction,
+        }
+    }
+}
+
+/// Coverage of one subject across sampled export frames (studio-export-framing.js).
+pub struct ExportFraming {
+    pub sampled_frames: Vec<u32>,
+    pub screen_fraction: [f64; 2],
+    pub in_frame: Option<(f64, u32)>,
+    pub behind_camera: Vec<[u32; 2]>,
+    pub cut: Vec<[u32; 2]>,
+}
+
+pub fn export_framing(
+    frames: &[u32],
+    cameras: &[Option<ScreenCam>],
+    points_per_frame: &[Option<Vec<V>>],
+) -> ExportFraming {
+    let rows: Vec<Landing> = frames
+        .iter()
+        .enumerate()
+        .map(
+            |(i, _)| match (cameras.get(i).and_then(|c| *c), points_per_frame.get(i)) {
+                (Some(cam), Some(Some(pts))) => landing(pts, &cam),
+                _ => Landing {
+                    behind: false,
+                    cut: false,
+                    fraction: None,
+                    screen_fraction: 0.0,
+                },
+            },
+        )
+        .collect();
+    let fractions: Vec<f64> = rows.iter().map(|r| r.screen_fraction).collect();
+    let min_f = fractions.iter().copied().fold(f64::INFINITY, f64::min);
+    let max_f = fractions.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let in_frame = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(i, r)| r.fraction.map(|f| (f, frames[i])))
+        .min_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    let behind_flags: Vec<bool> = rows.iter().map(|r| r.behind).collect();
+    let cut_flags: Vec<bool> = rows.iter().map(|r| r.cut).collect();
+    ExportFraming {
+        sampled_frames: frames.to_vec(),
+        screen_fraction: [
+            if min_f.is_finite() {
+                round2(min_f)
+            } else {
+                0.0
+            },
+            if max_f.is_finite() {
+                round2(max_f)
+            } else {
+                0.0
+            },
+        ],
+        in_frame: in_frame.map(|(f, fr)| (round2(f), fr)),
+        behind_camera: sample_spans(frames, &behind_flags),
+        cut: sample_spans(frames, &cut_flags),
+    }
+}
 
 fn is_unsafe_export_char(c: char) -> bool {
     let code = c as u32;
@@ -1047,7 +1453,7 @@ pub struct MoveClass {
     pub tempo: &'static str,
 }
 
-fn used_sensor_height_mm(aspect: f64) -> f64 {
+pub fn used_sensor_height_mm(aspect: f64) -> f64 {
     let aspect = if aspect.is_finite() && aspect > 0.0 {
         aspect
     } else {
@@ -1056,15 +1462,15 @@ fn used_sensor_height_mm(aspect: f64) -> f64 {
     SENSOR_HEIGHT_MM.min(SENSOR_WIDTH_MM / aspect)
 }
 
-fn fov_to_focal_mm(fov_rad: f64, aspect: f64) -> f64 {
+pub fn fov_to_focal_mm(fov_rad: f64, aspect: f64) -> f64 {
     used_sensor_height_mm(aspect) / (2.0 * (fov_rad / 2.0).tan())
 }
 
-fn focal_mm_to_fov(mm: f64, aspect: f64) -> f64 {
+pub fn focal_mm_to_fov(mm: f64, aspect: f64) -> f64 {
     2.0 * (used_sensor_height_mm(aspect) / (2.0 * mm)).atan()
 }
 
-fn nearest_prime(fov_rad: f64, aspect: f64) -> i64 {
+pub fn nearest_prime(fov_rad: f64, aspect: f64) -> i64 {
     let exact = fov_to_focal_mm(fov_rad, aspect);
     PRIME_SET
         .iter()
@@ -1589,6 +1995,75 @@ mod tests {
         let geom = derive_shot(a.pos, 0.0, 0.0, 0.0, 45.0 * PI / 180.0, 1.8, 16.0 / 9.0);
         assert_eq!(geom.level_label, "eye level");
         assert_eq!(geom.view_short, "front");
+    }
+
+    #[test]
+    fn workspace_names_and_frame_ranges() {
+        let used = ["take.mp4".to_string(), "take (1).mp4".to_string()];
+        let name = free_export_name("take.mp4", |c| used.iter().any(|u| u == c));
+        assert_eq!(name, "take (2).mp4");
+        assert_eq!(free_export_name("a/b:c.mp4", |_| false), "b-c.mp4");
+        assert_eq!(normalize_frame_range(0.0, 47.0).unwrap(), (0, 47, 48));
+        assert_eq!(normalize_frame_range(2.4, 2.4).unwrap(), (2, 2, 1));
+        assert!(normalize_frame_range(-1.0, 3.0).is_err());
+        assert!(normalize_frame_range(5.0, 3.0).is_err());
+    }
+
+    #[test]
+    fn startup_defaults_and_sensor_tables() {
+        assert_eq!(camera_preset("medium").unwrap().distance, 2.6);
+        assert!(camera_preset("nope").is_none());
+        assert_eq!(default_character_colour("x-bot-tpose", 0), None);
+        assert_eq!(default_character_colour("x-bot-tpose", 1), Some("#8fa8c2"));
+        assert_eq!(default_character_tint("x-bot-tpose", 0), "#ffffff");
+        assert_eq!(default_character_tint("y-bot-tpose", 0), "#ffffff");
+        let (target, pos) = editor_frame_for_subject(1.0, 2.0, 1.0);
+        assert_eq!(target, [1.0, 1.05, 2.0]);
+        assert!((pos[1] - 2.24).abs() < 1e-9);
+        assert_eq!(sensor_format("fullFrame").width_mm, 36.0);
+        assert_eq!(sensor_format("nope").id, "fullFrame");
+        assert!((shot_aspect_ratio("9:16") - 0.5625).abs() < 1e-9);
+        assert_eq!(TIMELINE_FRAME_FPS, 24);
+        assert_eq!(SCENES_VERSION, 5);
+        assert_eq!(CHARACTER_MODEL_IDS[1], "x-bot-tpose");
+        assert_eq!(POSTURES[1], "sit");
+        assert!((used_sensor_height_mm(16.0 / 9.0) - 20.25).abs() < 1e-9);
+        let f = fov_to_focal_mm(45.0 * PI / 180.0, 16.0 / 9.0);
+        let back = focal_mm_to_fov(f, 16.0 / 9.0);
+        assert!((back - 45.0 * PI / 180.0).abs() < 1e-9);
+        assert_eq!(nearest_prime(45.0 * PI / 180.0, 16.0 / 9.0), 24);
+    }
+
+    #[test]
+    fn export_framing_samples_and_spans() {
+        let frames = export_sample_frames(0, 47, 24);
+        assert_eq!(frames.len(), 24);
+        assert_eq!(frames[0], 0);
+        assert_eq!(*frames.last().unwrap(), 47);
+        assert_eq!(export_sample_frames(5, 5, 24), vec![5]);
+        let spans = sample_spans(&[0, 1, 2, 3, 4], &[false, true, true, false, true]);
+        assert_eq!(spans, vec![[1, 2], [4, 4]]);
+        let cam = ScreenCam {
+            pos: v(0.0, 1.5, 5.0),
+            right: v(1.0, 0.0, 0.0),
+            up: v(0.0, 1.0, 0.0),
+            forward: v(0.0, 0.0, -1.0),
+            tan_v: 0.5,
+            aspect: 16.0 / 9.0,
+        };
+        let pts = vec![v(-0.5, 1.0, 0.0), v(0.5, 2.0, 0.0)];
+        let l = landing(&pts, &cam);
+        assert!(!l.behind);
+        assert!(l.fraction.unwrap() > 0.0);
+        let ef = export_framing(
+            &[0, 24],
+            &[Some(cam), Some(cam)],
+            &[Some(pts.clone()), Some(pts)],
+        );
+        assert_eq!(ef.sampled_frames, vec![0, 24]);
+        assert!(ef.in_frame.is_some());
+        let behind = landing(&[v(0.0, 1.5, 10.0)], &cam);
+        assert!(behind.behind && behind.cut);
     }
 
     #[test]

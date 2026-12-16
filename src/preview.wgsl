@@ -20,6 +20,7 @@ struct VOut {
     @location(0) @interpolate(flat) rgb: vec3<f32>,
     @location(1) @interpolate(flat) grp: u32,
     @location(2) @interpolate(linear) weights: vec3<f32>,
+    @location(3) @interpolate(flat) normal: vec3<f32>,
 };
 
 fn paint(k: u32) -> vec3<f32> {
@@ -57,6 +58,10 @@ fn vs_draw(@builtin(vertex_index) vi_all: u32) -> VOut {
     if vi == 1u { p = b; o.weights = vec3<f32>(0.0, 1.0, 0.0); }
     if vi == 2u { p = c; o.weights = vec3<f32>(0.0, 0.0, 1.0); }
     o.grp = m.y;
+    var n = cross(b - a, c - a);
+    n = n / max(length(n), 1.0e-10);
+    if dot(n, a - u.origin.xyz) > 0.0 { n = -n; }
+    o.normal = n;
     if u.settings.y != 0u {
         o.grp = 0u;
         o.rgb = vec3<f32>(74.0, 73.0, 76.0);
@@ -71,9 +76,6 @@ fn vs_draw(@builtin(vertex_index) vi_all: u32) -> VOut {
         o.pos = project(p);
         o.rgb = paint(m.x);
         if m.x < 0x1000000u {
-            var n = cross(b - a, c - a);
-            n = n / max(length(n), 1.0e-10);
-            if dot(n, a - u.origin.xyz) > 0.0 { n = -n; }
             o.rgb = o.rgb * (0.52 + 0.14 * n.y + 0.47 * max(0.0, dot(n, u.light.xyz))) + vec3<f32>(3.0, 5.0, 8.0);
         }
     }
@@ -136,5 +138,6 @@ fn fs_surface(v: VOut) -> @location(0) vec4<f32> {
         return vec4<f32>(k, k, k, 1.0);
     }
     if layer == 3u { return vec4<f32>(matte(v.grp), 1.0); }
+    if layer == 4u { return vec4<f32>(v.normal * 0.5 + 0.5, 1.0); }
     return vec4<f32>(floor(mix(v.rgb, u.horizon.rgb, haze)) / 255.0, 1.0);
 }

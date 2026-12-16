@@ -884,6 +884,7 @@ struct ShotFacts {
     camera_label: &'static str,
     moving: bool,
     in_frame: Vec<cozy::SceneEntry>,
+    export_framing: cozy::ExportFraming,
     eye: [f64; 3],
     camera_to: [f64; 3],
     size_name: String,
@@ -955,6 +956,7 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
         let camera_phrase = move_class.phrase.clone();
         let moving = move_class.id != "static";
         let in_frame = shot_scene_entries(film, fmt, start, end - 1, film.fps)?;
+        let export_framing = shot_export_framing(film, fmt, start, end - 1)?;
         let azimuth =
             (cam0.eye.x - centre[0]).atan2(cam0.eye.z - centre[2]) * 180.0 / std::f64::consts::PI;
         let mut qa: Vec<String> = Vec::new();
@@ -983,6 +985,7 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
             camera_label: move_class.label,
             moving,
             in_frame,
+            export_framing,
             eye: [cam0.eye.x, cam0.eye.y, cam0.eye.z],
             camera_to: [cam1.eye.x, cam1.eye.y, cam1.eye.z],
             size_name: shotqa::classify_size(fill).to_string(),
@@ -1075,6 +1078,51 @@ fn shot_scene_entries(
     ))
 }
 
+/// Coverage of the lead subject across 24 evenly sampled export frames.
+fn shot_export_framing(
+    film: &film::Film,
+    fmt: &render::Format,
+    start: u32,
+    end_incl: u32,
+) -> Result<cozy::ExportFraming, String> {
+    let frames = cozy::export_sample_frames(start, end_incl, 24);
+    let mut cameras: Vec<Option<cozy::ScreenCam>> = Vec::with_capacity(frames.len());
+    let mut points: Vec<Option<Vec<math::V>>> = Vec::with_capacity(frames.len());
+    for &fr in &frames {
+        let (cam, faces) = render::sample(film, fr, 0, false, fmt, render::MAX_TRIANGLES)?;
+        let tan_v = (fmt.h as f64 * 0.5) / cam.focal;
+        cameras.push(Some(cozy::ScreenCam {
+            pos: cam.eye,
+            right: cam.right,
+            up: cam.up,
+            forward: cam.forward,
+            tan_v,
+            aspect: fmt.w as f64 / fmt.h as f64,
+        }));
+        let mut pts: Vec<math::V> = Vec::new();
+        for face in &faces {
+            if face.group == scene::LEAD {
+                pts.push(face.a);
+                pts.push(face.b);
+                pts.push(face.c);
+            }
+        }
+        points.push(if pts.is_empty() { None } else { Some(pts) });
+    }
+    Ok(cozy::export_framing(&frames, &cameras, &points))
+}
+
+fn export_framing_json(ef: &cozy::ExportFraming) -> serde_json::Value {
+    use serde_json::json;
+    json!({
+        "sampled_frames": ef.sampled_frames,
+        "screen_fraction": ef.screen_fraction,
+        "in_frame": ef.in_frame.map(|(f, fr)| json!({"fraction": f, "frame": fr})),
+        "behind_camera": ef.behind_camera,
+        "cut": ef.cut,
+    })
+}
+
 fn scene_entries_json(entries: &[cozy::SceneEntry]) -> serde_json::Value {
     use serde_json::json;
     entries
@@ -1129,6 +1177,7 @@ fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts], style: &s
                 "camera_label": f.camera_label,
                 "moving": f.moving,
                 "in_frame": scene_entries_json(&f.in_frame),
+                "export_framing": export_framing_json(&f.export_framing),
                 "eye": [f.eye[0], f.eye[1], f.eye[2]],
                 "camera_to": [f.camera_to[0], f.camera_to[1], f.camera_to[2]],
                 "groups": f.groups,
@@ -1377,9 +1426,10 @@ fn mcp_tools() -> serde_json::Value {
         {"name": "render_prompt", "description": "Prompt text for a film, built only from facts the engine owns (times, lens, camera phrases). Optional style name.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "style": {"type": "string"}}, "required": ["film"]}, "annotations": ro},
         {"name": "check", "description": "Run the same environment check as --check (ffmpeg, encoders, GPU adapter, budget tier).", "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
         {"name": "build_assets", "description": "Rebuild assets/*.sculta into assets/*.obj. Optional vram_gb selects the decimation budget tier.", "inputSchema": {"type": "object", "properties": {"vram_gb": {"type": "number"}}}, "annotations": write},
-        {"name": "render_film", "description": "Render a film by spawning this binary with CLI flags. Optional: renderer, pass, preset, vram_gb, start, frames, out.", "inputSchema": {"type": "object", "properties": {
+        {"name": "render_film", "description": "Render a film by spawning this binary with CLI flags. Optional: renderer, pass, preset, aspect, depth_curve, depth_range, pack, vram_gb, start, frames, out.", "inputSchema": {"type": "object", "properties": {
             "film": {"type": "string"}, "renderer": {"type": "string"}, "pass": {"type": "string"},
-            "preset": {"type": "string"}, "out": {"type": "string"},
+            "preset": {"type": "string"}, "aspect": {"type": "string"}, "depth_curve": {"type": "string"},
+            "depth_range": {"type": "string"}, "pack": {"type": "boolean"}, "out": {"type": "string"},
             "vram_gb": {"type": "number"}, "start": {"type": "integer"}, "frames": {"type": "integer"},
         }, "required": ["film"]}, "annotations": render_ann},
         {"name": "reproduce", "description": "End-to-end eyes loop: analyze an example video, generate a template, render it, diff against the source, and iterate (max rounds, early stop). Returns the JSON loop report.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}, "rounds": {"type": "integer"}}, "required": ["video"]}, "annotations": render_ann},
@@ -1387,6 +1437,8 @@ fn mcp_tools() -> serde_json::Value {
         {"name": "ingest_video", "description": "Analyze an example video (cuts, palette, camera motion) and write a reusable film template to src/films/. Returns the analysis report JSON.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}}, "required": ["video"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
         {"name": "describe_shot", "description": "Film-vocabulary description of one shot: size, view, level, lens, distance, focus and QA flags.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}}, "required": ["film"]}, "annotations": ro},
         {"name": "compare_films", "description": "Compare two films shot by shot (focal length, size, camera movement) as JSON with a diffs list.", "inputSchema": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}, "annotations": ro},
+        {"name": "export_usd", "description": "Write one shot's camera as an animated USDA UsdGeomCamera layer.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}, "path": {"type": "string"}}, "required": ["film", "path"]}, "annotations": write},
+        {"name": "export_otio", "description": "Write the film's shot list as an OpenTimelineIO cut list.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "path": {"type": "string"}}, "required": ["film", "path"]}, "annotations": write},
     ]})
 }
 
@@ -1554,12 +1606,18 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
                 ("renderer", "--renderer"),
                 ("pass", "--pass"),
                 ("preset", "--preset"),
+                ("aspect", "--aspect"),
+                ("depth_curve", "--depth-curve"),
+                ("depth_range", "--depth-range"),
                 ("out", "--out"),
             ] {
                 if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
                     argv.push(flag.to_string());
                     argv.push(s.to_string());
                 }
+            }
+            if args.get("pack").and_then(|v| v.as_bool()) == Some(true) {
+                argv.push("--pack".to_string());
             }
             if let Some(g) = args.get("vram_gb").and_then(|v| v.as_f64()) {
                 argv.push("--vram-gb".to_string());
@@ -1572,6 +1630,45 @@ fn mcp_call(name: &str, args: &serde_json::Value, all: &FilmList) -> Result<Stri
                 }
             }
             spawn_self_text(&argv)
+        }
+        "export_usd" => {
+            let fname = args
+                .get("film")
+                .and_then(|v| v.as_str())
+                .ok_or("export_usd needs film (string)")?;
+            find_film(all, fname)?;
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("export_usd needs path (string)")?;
+            let mut argv = vec![
+                fname.to_string(),
+                "--usd".to_string(),
+                path.to_string(),
+                "--info".to_string(),
+            ];
+            if let Some(n) = args.get("shot").and_then(|v| v.as_u64()) {
+                argv.push("--shot".to_string());
+                argv.push(n.to_string());
+            }
+            spawn_self_text(&argv)
+        }
+        "export_otio" => {
+            let fname = args
+                .get("film")
+                .and_then(|v| v.as_str())
+                .ok_or("export_otio needs film (string)")?;
+            find_film(all, fname)?;
+            let path = args
+                .get("path")
+                .and_then(|v| v.as_str())
+                .ok_or("export_otio needs path (string)")?;
+            spawn_self_text(&[
+                fname.to_string(),
+                "--otio".to_string(),
+                path.to_string(),
+                "--info".to_string(),
+            ])
         }
         other => Err(format!("Unknown tool '{other}'")),
     }
@@ -3352,10 +3449,11 @@ fn run() -> Result<(), String> {
         "wire" => (1, false),
         "depth" => (2, false),
         "ids" => (3, false),
+        "normal" => (4, false),
         "ref" => (0, false),
         p => {
             return Err(format!(
-                "Unknown pass '{p}' (shaded, clean, wire, depth, ids, ref)"
+                "Unknown pass '{p}' (shaded, clean, wire, depth, ids, normal, ref)"
             ));
         }
     };
@@ -3974,7 +4072,7 @@ mod tests {
         let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
         let resp = mcp_handle(&list, &all).unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 13);
         assert!(tools.iter().any(|t| t["name"] == "render_film"));
         let bad = json!({"jsonrpc": "2.0", "id": 3, "method": "nope/method"});
         let resp = mcp_handle(&bad, &all).unwrap();
@@ -4018,6 +4116,13 @@ mod tests {
             camera_label: "Static / locked-off",
             moving: false,
             in_frame: vec![],
+            export_framing: cozy::ExportFraming {
+                sampled_frames: vec![],
+                screen_fraction: [0.0, 0.0],
+                in_frame: None,
+                behind_camera: vec![],
+                cut: vec![],
+            },
             eye: [0.0, 1.0, 5.0],
             camera_to: [0.0, 1.0, 5.0],
             size_name: size.to_string(),

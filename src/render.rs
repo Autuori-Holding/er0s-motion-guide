@@ -422,6 +422,7 @@ impl Raster {
                         let k = 255.0 / (1.0 + (1.0 / (1.07 * cam.dist * inv)).powf(2.4));
                         self.put(i, v(k + 0.5, k + 0.5, k + 0.5));
                     }
+                    4 => self.put(i, color),
                     _ => self.put(i, matte(g)),
                 }
             }
@@ -450,7 +451,16 @@ impl Raster {
             group = 0;
         } else {
             let mut col = rgb(t.col);
-            if t.col < 0x1000000 && cam.layer < 2 {
+            if cam.layer == 4 {
+                let mut n = (b - a).cross(c - a);
+                let sgn = if n.dot(a - cam.eye) > 0.0 { -1.0 } else { 1.0 };
+                n = n * (sgn / n.dot(n).sqrt().max(1e-10));
+                col = v(
+                    (n.x * 0.5 + 0.5) * 255.0,
+                    (n.y * 0.5 + 0.5) * 255.0,
+                    (n.z * 0.5 + 0.5) * 255.0,
+                );
+            } else if t.col < 0x1000000 && cam.layer < 2 {
                 let mut n = (b - a).cross(c - a);
                 let sgn = if n.dot(a - cam.eye) > 0.0 { -1.0 } else { 1.0 };
                 n = n * (sgn / n.dot(n).sqrt().max(1e-10));
@@ -527,6 +537,28 @@ mod tests {
             .count();
         assert!(orange > 3000, "orange pixels: {orange}");
         assert!(r.rgb[..3] != [0, 0, 0], "sky should not be black");
+    }
+
+    #[test]
+    fn normal_pass_writes_encoded_normals_on_black() {
+        let film = crate::films::starter::film();
+        let (cam, faces) = sample(&film, 0, 4, false, &Format::LANDSCAPE, MAX_TRIANGLES).unwrap();
+        let mut r = Raster::new();
+        r.frame(&cam, &faces);
+        assert_eq!(&r.rgb[..3], &[0, 0, 0], "normal pass sky is black");
+        let lit = r.rgb.chunks_exact(3).filter(|p| p != &[0, 0, 0]).count();
+        assert!(lit > 3000, "normal pixels: {lit}");
+        let distinct: std::collections::HashSet<[u8; 3]> = r
+            .rgb
+            .chunks_exact(3)
+            .filter(|p| p != &[0, 0, 0])
+            .map(|p| [p[0], p[1], p[2]])
+            .collect();
+        assert!(
+            distinct.len() > 3,
+            "normals should vary by face: {}",
+            distinct.len()
+        );
     }
 
     #[test]

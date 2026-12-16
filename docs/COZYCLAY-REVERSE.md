@@ -25,34 +25,43 @@ cloned shallow into `/tmp/opencode/CozyClay`.
 | CozyClay module | Rust port | CLI / output | Test |
 | --- | --- | --- | --- |
 | `blurmove-ref.js` | `blurmove_ref_size`, `grid_rows`, constants | `--pack` renders 1280 wide even height | `blurmove_ref_size_is_1280_wide_even_height` |
-| `render-passes.js` | `depth_grey`, `depth_grey_byte`, `grey_distance`, `remap_depth_frame` | `--pass depth --depth-curve linear\|inverse\|log\|ratio --depth-range near,far` | `depth_ramps_round_trip`, `remap_depth_frame_keeps_near_white_and_far_black` |
-| `export-workspace.js` | `sanitize_export_name`, `collision_name` | pure helpers | `export_names_are_sanitized_and_collide` |
-| `stage-startup-defaults.js`, `export-frame-size.js` | `SHOT_ASPECT_PRESETS`, `aspect_preset`, `export_output`, `export_frame_sizes` | `--aspect 16:9\|2.39:1\|9:16\|1:1\|4:3\|12:7\|fal 480P` | `aspect_presets_match_cozyclay` |
+| `render-passes.js` | `depth_grey`, `depth_grey_byte`, `grey_distance`, `remap_depth_frame`, normal pass (CPU layer 4 + WGSL) | `--pass depth --depth-curve linear\|inverse\|log\|ratio --depth-range near,far`, `--pass normal` | `depth_ramps_round_trip`, `remap_depth_frame_keeps_near_white_and_far_black`, `normal_pass_writes_encoded_normals_on_black` |
+| `export-workspace.js` | `sanitize_export_name`, `collision_name`, `free_export_name`, `write_export_file` | pure helpers | `export_names_are_sanitized_and_collide`, `workspace_names_and_frame_ranges` |
+| `offscreen-export.js` | `normalize_frame_range` | frame range helper | `workspace_names_and_frame_ranges` |
+| `stage-startup-defaults.js`, `export-frame-size.js` | `SHOT_ASPECT_PRESETS`, `aspect_preset`, `export_output`, `export_frame_sizes`, `CAMERA_PRESETS`, `camera_preset`, `editor_frame_for_subject`, `DEFAULT_CAMERA_POSITION`, `CAST_COLOURS`, `default_character_colour`, `default_character_tint`, `GIZMO_HOTKEYS` | `--aspect 16:9\|2.39:1\|9:16\|1:1\|4:3\|12:7\|fal 480P` | `aspect_presets_match_cozyclay`, `startup_defaults_and_sensor_tables` |
+| `scenes.js` | `TIMELINE_FRAME_FPS`, `SCENES_VERSION`, storage keys, character model ids, `POSTURES` | constants | `startup_defaults_and_sensor_tables` |
+| `shot.js` | `SENSOR_FORMATS`, `sensor_format`, `shot_aspect_ratio`, `used_sensor_height_mm`, `fov_to_focal_mm`, `focal_mm_to_fov`, `nearest_prime`, `slate_line` | lens vocabulary | `startup_defaults_and_sensor_tables` |
 | `keyframe-pack.js` | `keyframe_pack_name`, `keyframe_pack_folder`, `keyframe_pack_readme` | `--shot-packs` writes `cozyclay-shot-<n>-<slug>.zip` with folder `<n>-<slug>` | `keyframe_pack_names_and_readme` |
-| `usd-camera.js` | `usd_number`, `orient_quaternion`, `serialize_usd_camera` | `--shot N --usd camera.usda` | `usd_camera_matches_snapshot_shape` |
+| `usd-camera.js` | `usd_number`, `orient_quaternion`, `serialize_usd_camera` | `--shot N --usd camera.usda`, MCP `export_usd` | `usd_camera_matches_snapshot_shape` |
 | `ai-reference-scene.js`, `camera-hold-body.js` (`screenBox`) | `screen_box`, `shot_scene`, `shot_scene_text` | `in_frame` in `--describe` / `scene-facts.json`, sentences in `prompt.txt` | `screen_box_and_scene_facts` |
 | `ai-reference-prompt.js`, `ai-reference-pack.js` | `build_ai_reference_prompt`, `PromptShot` | `--prompt`, `--pack` | `prompt_has_roles_cuts_and_in_frame_text` |
 | `camera-move.js`, `shot.js` (`deriveShot`) | `derive_shot`, `classify_move`, `move_sequence_phrase` | `camera`, `camera_move`, `camera_label` in facts and prompt | `camera_move_vocabulary` |
-| `otio.js` | OTIO schema fields (`effects`, `markers`, `metadata`) | `--otio` | `starter_facts_prompt_and_otio_are_consistent` |
+| `studio-export-framing.js` | `export_sample_frames`, `sample_spans`, `landing`, `export_framing` | `export_framing` in `--describe` / `scene-facts.json` | `export_framing_samples_and_spans` |
+| `otio.js` | OTIO schema fields (`effects`, `markers`, `metadata`) | `--otio`, MCP `export_otio` | `starter_facts_prompt_and_otio_are_consistent` |
+| `tool-handlers.mjs` | MCP tools `export_usd`, `export_otio`, `render_film` pack/aspect/depth options | `--mcp` | `mcp_dispatch_covers_core_methods` |
 
 ## Not ported (browser-only or studio state)
 
-- `offscreen-export.js`, `export-workspace.js` IndexedDB/File System Access
-  parts, `scenes.js` storage keys and `stage-startup-defaults.js` DOM layout.
-- `studio-export-framing.js` depends on the motion3 take rig and the Studio
-  command state; the Rust engine has no motion3 take yet.
-- `tool-handlers.mjs` is the live Studio MCP surface; the Rust CLI keeps its
-  own 11-tool MCP server.
-- `render-passes.js` normal pass and glass/veil material override are tied to
-  three.js materials; the depth ramp is ported.
+- `export-workspace.js` IndexedDB/File System Access picker and the
+  `offscreen-export.js` WebCodecs encoder loop: the CLI writes files and pipes
+  frames to ffmpeg instead.
+- `scenes.js` document migration and `stage-startup-defaults.js` DOM layout /
+  localStorage loading: the Rust engine has no Studio document store.
+- `studio-export-framing.js` motion3 take joints: the Rust port measures the
+  lead group's world points across the export camera instead of a v3 take.
+- `render-passes.js` glass/veil material override: the Rust engine has no
+  transparent materials.
+- `tool-handlers.mjs` live Studio actions (`run_action` and the live hub): the
+  Rust MCP server keeps its own 13 tools.
 
 ## Verification
 
-- `cargo test --offline --no-default-features`: 82 passed.
-- `cargo test --offline` (GPU feature): 85 passed.
+- `cargo test --offline --no-default-features`: 86 passed.
+- `cargo test --offline` (GPU feature): 89 passed.
 - `cargo clippy --offline --all-targets --no-default-features -- -D warnings`:
   clean.
 - `cargo clippy --offline --all-targets -- -D warnings`: clean.
-- Live checks: `--prompt`, `--describe`, `--usd`, `--pass depth
-  --depth-curve log`, `--pack` (zip with 4 files), `--shot-packs` (zip
+- Live checks: `--prompt`, `--describe` (with `in_frame` and
+  `export_framing`), `--usd`, `--otio`, `--pass depth --depth-curve log`,
+  `--pass normal`, `--pack` (zip with 4 files), `--shot-packs` (zip
   `cozyclay-shot-1-wide.zip` with folder `1-wide`), `--aspect 9:16`.
