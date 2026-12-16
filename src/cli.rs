@@ -80,6 +80,7 @@ pub(crate) fn run() -> Result<(), String> {
     let (mut burnin, mut score_flag, mut shot_packs, mut contact_sheet) =
         (false, false, false, false);
     let (mut preset, mut size, mut scale) = (None::<String>, None::<String>, 1.0f64);
+    let mut ss: u32 = 1;
     let (mut fps_arg, mut safe_zones, mut audio, mut social) =
         (None::<u32>, false, None::<String>, false);
     let mut it = args.iter();
@@ -106,6 +107,7 @@ pub(crate) fn run() -> Result<(), String> {
             "--preset" => preset = Some(val("--preset")?),
             "--size" => size = Some(val("--size")?),
             "--scale" => scale = val("--scale")?.parse().map_err(|_| "Bad --scale")?,
+            "--ss" => ss = val("--ss")?.parse().map_err(|_| "Bad --ss")?,
             "--fps" => fps_arg = Some(val("--fps")?.parse().map_err(|_| "Bad --fps")?),
             "--safe-zones" => safe_zones = true,
             "--audio" => audio = Some(val("--audio")?),
@@ -449,6 +451,19 @@ pub(crate) fn run() -> Result<(), String> {
     if (scale - 1.0).abs() > 1e-9 {
         fmt = fmt.scaled(scale);
     }
+    // Supersampling: render WxH times ss and let ffmpeg box the frame back down.
+    let out_fmt = fmt;
+    if ss != 1 {
+        if ss > 3 {
+            return Err("--ss takes 2 or 3".into());
+        }
+        let w = fmt.w * ss as usize;
+        let h = fmt.h * ss as usize;
+        if w > 8192 || h > 8192 {
+            return Err("--ss pushes the frame over 8192 px".into());
+        }
+        fmt = render::Format { w, h };
+    }
     let film_scaled;
     let film: &film::Film = match fps_arg.or(preset_fps) {
         Some(f) if f != base_film.fps => {
@@ -585,6 +600,14 @@ pub(crate) fn run() -> Result<(), String> {
             }
         }
     }
+    if ss != 1 {
+        // Box the supersampled frame down first: the grade and the type then act
+        // at output resolution and keep the strength they have at 1x.
+        vf_parts.insert(
+            0,
+            format!("scale={}:{}:flags=lanczos", out_fmt.w, out_fmt.h),
+        );
+    }
     if !vf_parts.is_empty() && codec != "h264_vulkan" {
         // Photographic grade and/or burned subtitles in ffmpeg; the Vulkan path owns its -vf (format/hwupload).
         post.splice(0..0, ["-vf".to_string(), vf_parts.join(",")]);
@@ -679,7 +702,7 @@ pub(crate) fn run() -> Result<(), String> {
         g.set_post(
             bloom,
             bloom_threshold,
-            bloom_radius,
+            bloom_radius * ss as f64,
             fog,
             [0.020, 0.032, 0.060],
             2.0,

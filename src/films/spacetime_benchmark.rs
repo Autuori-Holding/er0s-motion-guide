@@ -282,8 +282,8 @@ fn streak(
     }
 }
 
-/// Face-on spiral galaxy: a continuous disc with four brighter arms and a
-/// compact warm bulge, drawn in the camera plane like the reference.
+/// Spiral galaxy lying on the ground plane: the camera sees it at an angle,
+/// like the reference, with four brighter arms and a compact warm bulge.
 #[allow(clippy::too_many_arguments)]
 fn draw_galaxy(
     s: &mut Scene,
@@ -303,22 +303,23 @@ fn draw_galaxy(
     let spin = t * 0.110;
 
     // Diffuse stellar disc: the faint haze under the arms.
-    for i in 0..78000u32 {
+    for i in 0..52000u32 {
         let hh = h1(i + 12_000);
         let rr = radius * (0.05 + 0.95 * hh.sqrt());
         let frac = rr / radius;
         let a = h2(i + 12_010) * 2.0 * PI + spin * (1.6 - 0.7 * frac);
         let p = centre
-            + vw.right * (a.cos() * rr)
-            + vw.up * (a.sin() * rr * 0.97)
-            + vw.fwd * ((h3(i + 12_020) - 0.5) * 0.05 * radius);
+            + X * (a.cos() * rr)
+            + Z * (a.sin() * rr)
+            + Y * ((h3(i + 12_020) - 0.5) * 0.050 * radius);
         let base = if h3(i + 12_030) < 0.55 {
             0x9fc0ea
         } else {
             0xdce8fa
         };
         let tw = 0.70 + 0.50 * ((t * 5.5 + i as f64 * 0.9).sin() * 0.5 + 0.5);
-        let k = (0.15 + 0.26 * h2(i + 12_040)) * vis * tw;
+        let edge = (1.0 - frac).clamp(0.0, 1.0).powf(0.6);
+        let k = (0.12 + 0.22 * h2(i + 12_040)) * vis * tw * edge;
         dot(
             s,
             vw,
@@ -329,18 +330,18 @@ fn draw_galaxy(
     }
 
     // Four spiral arms: blue-white grain, warm near the core.
-    for i in 0..46000u32 {
+    for i in 0..112000u32 {
         let hh = h1(i + 12_100);
-        let rr = radius * (0.12 + 0.88 * hh.powf(0.80));
+        let rr = radius * (0.10 + 0.90 * hh.powf(0.72));
         let frac = rr / radius;
         let arm = (i % 4) as f64 * (PI * 0.5);
-        let scatter = (h2(i + 12_110) - 0.5) * (0.12 + 0.18 * (1.0 - frac));
-        let wind = 9.0 * frac + 0.30;
+        let scatter = (h2(i + 12_110) - 0.5) * (0.34 + 0.30 * (1.0 - frac));
+        let wind = 10.5 * frac + 0.30;
         let a = arm + wind + scatter + spin * (1.9 - 0.8 * frac);
         let p = centre
-            + vw.right * (a.cos() * rr)
-            + vw.up * (a.sin() * rr * 0.97)
-            + vw.fwd * ((h3(i + 12_120) - 0.5) * 0.04 * radius);
+            + X * (a.cos() * rr)
+            + Z * (a.sin() * rr)
+            + Y * ((h3(i + 12_120) - 0.5) * 0.040 * radius);
         let hc = h3(i + 12_130);
         let base = if frac < 0.24 {
             if hc < 0.45 + 0.30 * warm_core {
@@ -358,7 +359,7 @@ fn draw_galaxy(
             0x7f9fd8
         };
         let tw = 0.74 + 0.42 * ((t * 6.0 + i as f64 * 1.3).sin() * 0.5 + 0.5);
-        let k = ((0.64 + 0.36 * h2(i + 12_140)) * vis * (1.10 - 0.40 * frac) * tw).min(1.0);
+        let k = ((0.72 + 0.28 * h2(i + 12_140)) * vis * (1.10 - 0.40 * frac) * tw).min(1.0);
         dot(
             s,
             vw,
@@ -369,20 +370,22 @@ fn draw_galaxy(
     }
 
     // Compact warm bulge.
-    for i in 0..14000u32 {
+    for i in 0..20000u32 {
         let hh = h1(i + 12_200);
-        let rr = radius * 0.26 * hh.sqrt();
+        let rr = radius * 0.32 * hh.sqrt();
         let a = h2(i + 12_210) * 2.0 * PI + spin * 2.2;
         let p = centre
-            + vw.right * (a.cos() * rr)
-            + vw.up * (a.sin() * rr * 0.90)
-            + vw.fwd * ((h3(i + 12_220) - 0.5) * 0.02 * radius);
-        let base = if h3(i + 12_230) < 0.45 {
-            0xfff6dc
+            + X * (a.cos() * rr)
+            + Z * (a.sin() * rr)
+            + Y * ((h3(i + 12_220) - 0.5) * 0.020 * radius * 2.0);
+        let base = if h3(i + 12_230) < 0.40 {
+            0xfff0c0
+        } else if h3(i + 12_230) < 0.75 {
+            0xffd694
         } else {
-            0xffcf8e
+            0xf0b070
         };
-        let k = ((0.50 + 0.40 * h2(i + 12_240)) * vis).min(1.0);
+        let k = ((0.50 + 0.40 * h2(i + 12_240)) * vis * (0.60 + 0.40 * warm_core)).min(1.0);
         dot(
             s,
             vw,
@@ -393,22 +396,21 @@ fn draw_galaxy(
     }
 
     // Bright sparks give the arms the crisp specks the reference shows.
-    for i in 0..1800u32 {
+    for i in 0..4200u32 {
         let hh = h1(i + 12_300);
         let rr = radius * (0.16 + 0.80 * hh.powf(0.85));
         let frac = rr / radius;
         let arm = (i % 4) as f64 * (PI * 0.5);
-        let wind = 9.0 * frac + 0.30;
-        let a = arm + wind + (h2(i + 12_310) - 0.5) * 0.16 + spin * (1.9 - 0.8 * frac);
-        let p =
-            centre + vw.right * (a.cos() * rr) + vw.up * (a.sin() * rr * 0.97) + vw.fwd * (-0.01);
+        let wind = 10.5 * frac + 0.30;
+        let a = arm + wind + (h2(i + 12_310) - 0.5) * 0.30 + spin * (1.9 - 0.8 * frac);
+        let p = centre + X * (a.cos() * rr) + Z * (a.sin() * rr) + Y * (-0.01);
         let tw = 0.60 + 0.40 * ((t * 7.0 + i as f64 * 2.1).sin() * 0.5 + 0.5);
         dot(
             s,
             vw,
             p,
-            (0.014 + 0.010 * h3(i + 12_320)) * (0.7 + 0.3 * vis),
-            mix_col(bg, 0xffffff, (0.55 * vis * tw).min(1.0)),
+            (0.006 + 0.005 * h3(i + 12_320)) * (0.7 + 0.3 * vis),
+            mix_col(bg, 0xfff2dc, (0.60 * vis * tw).min(1.0)),
         );
     }
     s.group = FX;
@@ -416,11 +418,11 @@ fn draw_galaxy(
         s,
         vw,
         centre + vw.fwd * 0.10,
-        0.085 * radius * (0.6 + 0.4 * vis),
-        0.075 * radius * (0.6 + 0.4 * vis),
-        mix_col(bg, 0xfff3d4, vis.min(1.0)),
-        mix_col(bg, 0xffcf8e, (0.55 * vis).min(1.0)),
-        (0.58 * vis).min(1.0),
+        0.150 * radius * (0.6 + 0.4 * vis),
+        0.130 * radius * (0.6 + 0.4 * vis),
+        mix_col(bg, 0xffe9b8, (0.85 * vis).min(1.0)),
+        mix_col(bg, 0xf2b878, (0.45 * vis).min(1.0)),
+        (0.46 * vis).min(1.0),
         48,
         40,
     );
@@ -1699,7 +1701,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     let bg = low;
 
     let line_vis = if vt < 72.2 {
-        (0.34 + 0.10 * smooth(33.25, 42.0, vt) - 0.12 * bh_deep).max(0.14)
+        (0.28 + 0.08 * smooth(33.25, 42.0, vt) - 0.10 * bh_deep).max(0.12)
     } else {
         0.34 * (1.0 - smooth(75.2, 76.3, vt))
     };
@@ -1974,7 +1976,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             &vw,
             centre,
             vt,
-            1.70 * (0.82 + 0.18 * smooth(40.4, 43.2, vt)) * (1.0 + 0.10 * smooth(44.0, 55.0, vt)),
+            2.70 * (0.82 + 0.18 * smooth(40.4, 43.2, vt)) * (1.0 + 0.10 * smooth(44.0, 55.0, vt)),
             gal,
             bg,
             1.0,
