@@ -156,6 +156,20 @@ pub struct Cam {
     pub layer: u32,
 }
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static GRAZE: AtomicU64 = AtomicU64::new(0);
+
+/// 0 keeps the film's camera; 0.85 skims the ground. Set by `--preset radente`
+/// or `--graze`.
+pub fn set_graze(v: f64) {
+    GRAZE.store(v.clamp(0.0, 0.95).to_bits(), Ordering::Relaxed);
+}
+
+fn graze() -> f64 {
+    f64::from_bits(GRAZE.load(Ordering::Relaxed))
+}
+
 pub fn sample(
     film: &Film,
     f: u32,
@@ -167,6 +181,14 @@ pub fn sample(
     let mut t = film.beat(f)?;
     let mut s = Scene::new(clean);
     (film.shots[t.shot].stage)(&mut s, &mut t);
+    // Grazing rig: drop the camera and flatten its aim together, so the preset
+    // skims the ground instead of looking down at it.
+    let graze = graze();
+    if graze > 0.0 {
+        let g = graze.clamp(0.0, 0.95);
+        s.cam.y *= 1.0 - g;
+        s.look.y = s.cam.y + (s.look.y - s.cam.y) * (1.0 - g);
+    }
     let forward = (s.look - s.cam).unit();
     let mut right = forward.cross(Y).unit();
     let mut up = right.cross(forward);
@@ -203,7 +225,7 @@ pub fn sample(
         far_fog: s.far_fog,
         dist: (s.look - s.cam).len(),
         near_z: 0.035,
-        shadows: t.shadows && sun.y > 0.0001,
+        shadows: t.shadows && s.shadows && sun.y > 0.0001,
         width: fmt.w,
         height: fmt.h,
         layer,

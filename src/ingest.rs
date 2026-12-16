@@ -44,6 +44,40 @@ pub(crate) struct IngestReport {
     pub(crate) audio: AudioReport,
 }
 
+/// One-line description of what a shot shows and how it moves; feeds the JSON
+/// report and VIDEO.md so a reader can rebuild the shot without the footage.
+fn shot_description(sh: &ShotAnalysis) -> String {
+    let subjects = if sh.subjects.is_empty() {
+        "no subject detected".to_string()
+    } else {
+        let parts: Vec<String> = sh
+            .subjects
+            .iter()
+            .take(4)
+            .map(|b| {
+                format!(
+                    "pos=({:.2}, {:.2}, {:.2})m depth={:.1}m conf={:.2}",
+                    b.centre[0], b.centre[1], b.centre[2], b.depth_m, b.conf
+                )
+            })
+            .collect();
+        parts.join("; ")
+    };
+    let palette = sh
+        .palette
+        .first()
+        .cloned()
+        .unwrap_or_else(|| "unknown".to_string());
+    format!(
+        "{} with {} subject(s), luma {:.0}, lead palette {}, {}",
+        sh.motion_label,
+        sh.subjects.len(),
+        sh.luma,
+        palette,
+        subjects
+    )
+}
+
 pub(crate) fn probe_video(path: &str) -> Result<(f64, u32, u32, f64), String> {
     let out = Command::new("ffprobe")
         .args([
@@ -435,6 +469,7 @@ pub(crate) fn report_json(
     storyboard_dir: &str,
 ) -> String {
     use serde_json::json;
+
     let shots: Vec<serde_json::Value> = r
         .shots
         .iter()
@@ -446,6 +481,7 @@ pub(crate) fn report_json(
                 "frames": s.frames,
                 "palette": s.palette,
                 "motion": s.motion_label,
+                "description": shot_description(s),
                 "pan_px_s": round2(s.pan_px_s),
                 "tilt_px_s": round2(s.tilt_px_s),
                 "residual": round2(s.residual),
@@ -995,6 +1031,7 @@ pub(crate) fn video_md_report(source: &str, r: &IngestReport, template: &str) ->
         s.push_str(&format!("- palette: {}\n", sh.palette.join(", ")));
         s.push_str(&format!("- luma: {:.1}\n", sh.luma));
         s.push_str(&format!("- subject estimates: {}\n", sh.subjects.len()));
+        s.push_str(&format!("- description: {}\n", shot_description(sh)));
         if !sh.qa.is_empty() {
             s.push_str(&format!("- qa: {}\n", sh.qa.join(", ")));
         }

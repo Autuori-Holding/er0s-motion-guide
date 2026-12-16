@@ -44,8 +44,8 @@ Dialogue: 0,0:00:38.00,0:00:41.50,Small,,0,0,0,,{\an5\pos(212,338)\fsp1.6}SOLAR 
 Dialogue: 0,0:00:42.00,0:00:45.00,Title,,0,0,0,,{\an5\pos(180,104)}MILKY WAY
 Dialogue: 0,0:00:44.50,0:00:47.50,Title,,0,0,0,,{\an5\pos(180,104)}OUTER STARS KEEP PACE
 Dialogue: 0,0:00:47.50,0:00:53.50,Title,,0,0,0,,{\an5\pos(180,104)}VISIBLE MASS ALONE: THEY'D LAG
-Dialogue: 0,0:00:49.00,0:00:57.50,Small,,0,0,0,,{\an5\pos(96,489)}OBSERVED
-Dialogue: 0,0:00:49.00,0:00:57.50,Small,,0,0,0,,{\an5\pos(142,514)}PREDICTED
+Dialogue: 0,0:00:47.00,0:00:57.50,Small,,0,0,0,,{\an5\pos(168,470)}OBSERVED
+Dialogue: 0,0:00:47.30,0:00:57.50,Small,,0,0,0,,{\an5\pos(208,500)}PREDICTED
 Dialogue: 0,0:00:52.00,0:00:57.50,Title,,0,0,0,,{\an5\pos(180,104)}DARK MATTER
 Dialogue: 0,0:00:52.30,0:00:57.50,Mid,,0,0,0,,{\an5\pos(180,128)\fsp0.8}THE UNSEEN 90% KEEPS THEM FAST
 

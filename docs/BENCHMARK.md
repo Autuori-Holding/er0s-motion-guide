@@ -28,6 +28,30 @@ La tavolozza del primo shot è più scura, la galassia è più piccola con il nu
 
 Il disco ha più particelle di anello, più grandi e più calde, e la polvere di fondo più spenta. Il cielo del primo shot non è più lavato dalla nebbia in alto.
 
+## Sesto giro, motore (16 dicembre)
+
+Il pass di post-produzione ora gira dentro la GPU, in `src/post.wgsl`: bloom a soglia con un anello largo e nebbia di profondità letta dal buffer di profondità. Flag nuovi: `--bloom`, `--bloom-threshold`, `--bloom-radius`, `--fog`. Il pass prima falliva su tre errori di validazione wgpu (uniform dichiarato senza `var<uniform>`, texture colore senza `TEXTURE_BINDING`, bind group con quattro binding su un layout vuoto). Il render cadeva sulla CPU senza dirlo. Corretti, ora il renderer stampa `gpu`.
+
+Le facce emissive hanno un pass di overlay (`OVERLAY = 14`, `src/scene.rs`): si disegnano per ultime, senza test di profondità, e scrivono una profondità vicina. Il sole non viene più tagliato dal disco.
+
+Il disco protoplanetario usa 160mila particelle su 13 anelli con jitter di 0,045 unità. La galassia è fatta di tre strati: disco diffuso, quattro bracci, nucleo caldo con disco pieno. Il `glow` esterno dipingeva un disco opaco color sfondo davanti alla galassia e la svuotava: tolto. Il buco nero ha banda inclinata con beaming, ombra nera piatta, anello fotonico e arco lensato sopra.
+
+Preset nuovo `radente`: verticale 1080x1920 a 30 fps con la camera abbassata a terra (`render::set_graze(0.85)`), per i piani radenti da reel. Prova a 28 s: due pianeti all'altezza dell'occhio, griglia di fondo, nessun taglio. Anche `--preset all` lo include.
+
+`--ingest` ora scrive una `description` per ogni shot nel report JSON e in VIDEO.md: movimento, soggetti con posizione in metri, profondità, confidenza, luma e palette principale. Provato su una clip di 12 s del riferimento: sei soggetti, `pos=(0.04, 2.14, 6.23)m depth=3.9m`.
+
+### Misure
+
+| Prova | Esito |
+| --- | --- |
+| Render completo con bloom e nebbia | 2306 fotogrammi, 111,76 s su GPU Vulkan (4 min 31 s di CPU), 360x640, 76,87 s |
+| Pack completo | 2306 fotogrammi, 370,52 s (prima 1049,33 s), zip 26.307.472 byte, SHA-256 `3836ecde7c8f90d47c61a98ff22cd69d4502f757ddbff31fb97d6051a52ccce7` |
+| Pass misurati su 20 fotogrammi (`tools/bench_pass.sh`) | shaded 1,91 s (10,47 fps), ref 4,03 s (4,96 fps), clean 1,76 s (11,36 fps) |
+| QA SSIM contro il riferimento (`tools/qa_ref.py`) | media 0,6835, minimo 0,5835 a 54,2 s, massimo 0,9082 |
+| SHA-256 del render | `4ad72f57ce9b410a5e3b3841e919b5ec6a07603fd07095e6d703bb729962da24` |
+
+Il pack perde tempo nel pass `ref`, che sfoca ogni fotogramma e mette una griglia ogni quattro. Il box blur era un ciclo per pixel su 13 campioni: ora è a finestra scorrevole, con un test che lo confronta al vecchio risultato entro 0,001. Il pack è sceso da 1049,33 s a 370,52 s. Il resto è la catena `cosmic` di ffmpeg, che è il look voluto.
+
 ## La nostra ricreazione
 
 Film: `spacetime-benchmark`, in `src/films/spacetime_benchmark.rs`. Titoli bruciati dall'ASS, stile `cosmic`, colonna sonora dalla sintesi deterministica con `--score`. L'audio del riferimento non è riusato.

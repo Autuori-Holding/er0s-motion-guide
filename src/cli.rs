@@ -59,6 +59,10 @@ pub(crate) fn run() -> Result<(), String> {
     ) = (false, false, false, false, false, false, false);
     let mut otio_path: Option<String> = None;
     let mut style: Option<String> = None;
+    let mut bloom: f64 = 0.0;
+    let mut bloom_threshold: f64 = 0.68;
+    let mut bloom_radius: f64 = 2.5;
+    let mut fog: f64 = 0.0;
     let mut subtitles: Option<String> = None;
     let mut lut_path: Option<String> = None;
     let mut reproduce_path: Option<String> = None;
@@ -108,6 +112,28 @@ pub(crate) fn run() -> Result<(), String> {
             "--social" => social = true,
             "--grade" => grade = true,
             "--style" => style = Some(val("--style")?),
+            "--bloom" => {
+                bloom = val("--bloom")?.parse().map_err(|_| "Bad --bloom")?;
+                if !(0.0..=8.0).contains(&bloom) {
+                    return Err("--bloom must be from 0 to 8".into());
+                }
+            }
+            "--bloom-threshold" => {
+                bloom_threshold = val("--bloom-threshold")?
+                    .parse()
+                    .map_err(|_| "Bad --bloom-threshold")?;
+            }
+            "--bloom-radius" => {
+                bloom_radius = val("--bloom-radius")?
+                    .parse()
+                    .map_err(|_| "Bad --bloom-radius")?;
+            }
+            "--fog" => {
+                fog = val("--fog")?.parse().map_err(|_| "Bad --fog")?;
+                if !(0.0..=1.0).contains(&fog) {
+                    return Err("--fog must be from 0 to 1".into());
+                }
+            }
             "--subtitles" => subtitles = Some(val("--subtitles")?),
             "--lut" => lut_path = Some(val("--lut")?),
             "--shadow-res" => shadow_res = val("--shadow-res")?,
@@ -371,7 +397,7 @@ pub(crate) fn run() -> Result<(), String> {
                 base.push(a.clone());
             }
         }
-        for p in ["reel", "square", "wide"] {
+        for p in ["reel", "square", "wide", "radente"] {
             let st = Command::new(&exe)
                 .args(&base)
                 .args(["--preset", p])
@@ -394,13 +420,17 @@ pub(crate) fn run() -> Result<(), String> {
     let (mut fmt, preset_fps) = match preset.as_deref() {
         None | Some("wide") => (render::Format::LANDSCAPE, None),
         Some("reel") | Some("story") | Some("short") => (render::Format::VERTICAL, Some(30)),
+        Some("radente") => (render::Format::VERTICAL, Some(30)),
         Some("square") => (render::Format::SQUARE, Some(30)),
         Some(p) => {
             return Err(format!(
-                "Unknown preset '{p}' (reel, story, short, square, wide, all)"
+                "Unknown preset '{p}' (reel, story, short, square, wide, radente, all)"
             ));
         }
     };
+    if preset.as_deref() == Some("radente") {
+        render::set_graze(0.85);
+    }
     if let Some(sz) = &size {
         let (w, h) = sz
             .split_once('x')
@@ -644,6 +674,19 @@ pub(crate) fn run() -> Result<(), String> {
         },
         r => return Err(format!("Unknown renderer '{r}' (auto, gpu, cpu)")),
     };
+    #[cfg(feature = "gpu")]
+    if let Backend::Gpu(g) = &mut backend {
+        g.set_post(
+            bloom,
+            bloom_threshold,
+            bloom_radius,
+            fog,
+            [0.020, 0.032, 0.060],
+            2.0,
+        );
+    }
+    #[cfg(not(feature = "gpu"))]
+    let _ = (bloom, bloom_threshold, bloom_radius, fog);
     let asset_budget = match &backend {
         Backend::Cpu(_) => vram_gb.map(|g| render::Budget::resolve(Some(g), None)),
         #[cfg(feature = "gpu")]

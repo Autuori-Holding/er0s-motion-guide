@@ -35,13 +35,13 @@ pub fn synth_score(shot_frames: &[u32], fps: u32) -> Vec<i16> {
             for (fi, f0) in freqs.iter().enumerate() {
                 let f = *f0 * harm;
                 let gain = amp * 0.11 / (1.0 + fi as f64 * 0.4);
-                for (k, slot) in mix[start..end].iter_mut().enumerate() {
-                    let t = (start + k) as f64 / SAMPLE_RATE as f64 - start_s;
+                for (n, sample) in mix.iter_mut().enumerate().take(end).skip(start) {
+                    let t = n as f64 / SAMPLE_RATE as f64 - start_s;
                     let env = envelope(t, dur_s);
                     if env <= 0.0 {
                         continue;
                     }
-                    *slot += (2.0 * std::f64::consts::PI * f * t).sin() * gain * env;
+                    *sample += (2.0 * std::f64::consts::PI * f * t).sin() * gain * env;
                 }
             }
         }

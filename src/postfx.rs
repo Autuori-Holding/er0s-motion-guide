@@ -104,41 +104,55 @@ pub(crate) fn bilinear_up(src: &[f32], sw: usize, sh: usize, dw: usize, dh: usiz
 }
 
 pub(crate) fn box_blur_f32(src: &[f32], w: usize, h: usize, radius: i32) -> Vec<f32> {
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    // Sliding window per row, then per column: the same clamped-edge box as a
+    // per-pixel window, but O(1) per pixel instead of O(radius).
+    let r = radius.max(1) as usize;
+    let win = (2 * r + 1) as f64;
     let mut tmp = vec![0f32; src.len()];
-    let mut out = vec![0f32; src.len()];
     for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0f32; 3];
-            let mut n = 0f32;
-            for dx in -radius..=radius {
-                let xx = (x as i32 + dx).clamp(0, (w - 1) as i32) as usize;
-                let i = (y * w + xx) * 3;
-                for k in 0..3 {
-                    acc[k] += src[i + k];
-                }
-                n += 1.0;
-            }
-            let o = (y * w + x) * 3;
+        let row = y * w * 3;
+        let mut acc = [0f64; 3];
+        for dx in -(r as i32)..=(r as i32) {
+            let xx = dx.clamp(0, (w - 1) as i32) as usize;
+            let i = row + xx * 3;
             for k in 0..3 {
-                tmp[o + k] = acc[k] / n;
+                acc[k] += src[i + k] as f64;
+            }
+        }
+        for x in 0..w {
+            let o = row + x * 3;
+            for k in 0..3 {
+                tmp[o + k] = (acc[k] / win) as f32;
+            }
+            let xo = (x as i32 - r as i32).clamp(0, (w - 1) as i32) as usize;
+            let xn = (x as i32 + r as i32 + 1).clamp(0, (w - 1) as i32) as usize;
+            for k in 0..3 {
+                acc[k] += (src[row + xn * 3 + k] - src[row + xo * 3 + k]) as f64;
             }
         }
     }
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0f32; 3];
-            let mut n = 0f32;
-            for dy in -radius..=radius {
-                let yy = (y as i32 + dy).clamp(0, (h - 1) as i32) as usize;
-                let i = (yy * w + x) * 3;
-                for k in 0..3 {
-                    acc[k] += tmp[i + k];
-                }
-                n += 1.0;
+    let mut out = vec![0f32; src.len()];
+    for x in 0..w {
+        let mut acc = [0f64; 3];
+        for dy in -(r as i32)..=(r as i32) {
+            let yy = dy.clamp(0, (h - 1) as i32) as usize;
+            let i = (yy * w + x) * 3;
+            for k in 0..3 {
+                acc[k] += tmp[i + k] as f64;
             }
+        }
+        for y in 0..h {
             let o = (y * w + x) * 3;
             for k in 0..3 {
-                out[o + k] = acc[k] / n;
+                out[o + k] = (acc[k] / win) as f32;
+            }
+            let yo = (y as i32 - r as i32).clamp(0, (h - 1) as i32) as usize;
+            let yn = (y as i32 + r as i32 + 1).clamp(0, (h - 1) as i32) as usize;
+            for k in 0..3 {
+                acc[k] += (tmp[(yn * w + x) * 3 + k] - tmp[(yo * w + x) * 3 + k]) as f64;
             }
         }
     }
@@ -191,5 +205,71 @@ pub(crate) fn apply_blurmove(buf: &mut [u8], w: usize, h: usize, ch: usize, mosa
         apply_mosaic(buf, w, h, ch);
     } else {
         apply_blur(buf, w, h, ch);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn box_blur_naive(src: &[f32], w: usize, h: usize, radius: i32) -> Vec<f32> {
+        let mut tmp = vec![0f32; src.len()];
+        let mut out = vec![0f32; src.len()];
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0f32; 3];
+                let mut n = 0f32;
+                for dx in -radius..=radius {
+                    let xx = (x as i32 + dx).clamp(0, (w - 1) as i32) as usize;
+                    let i = (y * w + xx) * 3;
+                    for k in 0..3 {
+                        acc[k] += src[i + k];
+                    }
+                    n += 1.0;
+                }
+                let o = (y * w + x) * 3;
+                for k in 0..3 {
+                    tmp[o + k] = acc[k] / n;
+                }
+            }
+        }
+        for y in 0..h {
+            for x in 0..w {
+                let mut acc = [0f32; 3];
+                let mut n = 0f32;
+                for dy in -radius..=radius {
+                    let yy = (y as i32 + dy).clamp(0, (h - 1) as i32) as usize;
+                    let i = (yy * w + x) * 3;
+                    for k in 0..3 {
+                        acc[k] += tmp[i + k];
+                    }
+                    n += 1.0;
+                }
+                let o = (y * w + x) * 3;
+                for k in 0..3 {
+                    out[o + k] = acc[k] / n;
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn sliding_box_blur_matches_the_naive_window() {
+        for (w, h, r) in [(7usize, 5usize, 1i32), (16, 9, 3), (320, 64, 6), (5, 33, 4)] {
+            let src: Vec<f32> = (0..w * h * 3)
+                .map(|i| ((i * 37 % 251) as f32) * 0.37)
+                .collect();
+            let a = box_blur_f32(&src, w, h, r);
+            let b = box_blur_naive(&src, w, h, r);
+            for i in 0..a.len() {
+                assert!(
+                    (a[i] - b[i]).abs() < 1e-3,
+                    "w={w} h={h} r={r} i={i}: {} vs {}",
+                    a[i],
+                    b[i]
+                );
+            }
+        }
     }
 }

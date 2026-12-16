@@ -12,6 +12,8 @@ pub const CROWD: u32 = 9;
 pub const FX: u32 = 10;
 #[allow(dead_code)]
 pub const BACKDROP: u32 = 11;
+/// Emissive faces drawn last with depth test off (sun core, halo).
+pub const OVERLAY: u32 = 14;
 
 #[derive(Clone, Copy, Debug)]
 pub struct Face {
@@ -34,6 +36,8 @@ pub struct Scene {
     pub low: V,
     pub sun: V,
     pub group: u32,
+    /// Planar contact shadows; space scenes switch them off.
+    pub shadows: bool,
     pub empty: bool,
 }
 
@@ -50,6 +54,7 @@ impl Scene {
             low: v(232.0, 225.0, 206.0),
             sun: v(0.65, 0.83, 0.42),
             group: GROUND,
+            shadows: true,
             empty,
         }
     }

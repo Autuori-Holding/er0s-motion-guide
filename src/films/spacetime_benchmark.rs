@@ -10,7 +10,7 @@ use crate::scene::*;
 
 const TOTAL_FRAMES: u32 = 2306;
 const TOTAL_SECS: f64 = TOTAL_FRAMES as f64 / 30.0;
-const DISK_N: u32 = 42000;
+const DISK_N: u32 = 160000;
 const STAR_N: u32 = 190;
 
 fn h1(i: u32) -> f64 {
@@ -282,8 +282,8 @@ fn streak(
     }
 }
 
-/// Face-on spiral galaxy built in the camera plane so it stays round like the
-/// reference's swirling arms.
+/// Face-on spiral galaxy: a continuous disc with four brighter arms and a
+/// compact warm bulge, drawn in the camera plane like the reference.
 #[allow(clippy::too_many_arguments)]
 fn draw_galaxy(
     s: &mut Scene,
@@ -293,90 +293,115 @@ fn draw_galaxy(
     radius: f64,
     vis: f64,
     bg: u32,
-    tight: f64,
+    _tight: f64,
     warm_core: f64,
 ) {
     if vis <= 0.01 || radius <= 0.01 {
         return;
     }
-    const N: u32 = 36000;
     s.group = FX;
-    for i in 0..N {
+    let spin = t * 0.085;
+
+    // Diffuse stellar disc: the faint haze under the arms.
+    for i in 0..52000u32 {
         let hh = h1(i + 12_000);
-        let rr = radius * (0.03 + 0.97 * hh.powf(0.66));
-        let arm = (i % 4) as f64 * (PI * 0.5) + (h3(i + 12_050) - 0.5) * 0.16;
+        let rr = radius * (0.05 + 0.95 * hh.sqrt());
         let frac = rr / radius;
-        let spin = t * (0.10 + 0.16 / (0.5 + frac * 2.5));
-        let scatter = (0.030 + 0.045 * (1.0 - frac)) * (h2(i + 12_100) - 0.5);
-        let wind = 5.2 + 0.15 * h3(i + 12_030);
-        let diffuse = h3(i + 12_150) < 0.12;
-        let a = if diffuse {
-            h2(i + 12_160) * 2.0 * PI + spin
+        let a = h2(i + 12_010) * 2.0 * PI + spin * (1.6 - 0.7 * frac);
+        let p = centre
+            + vw.right * (a.cos() * rr)
+            + vw.up * (a.sin() * rr * 0.97)
+            + vw.fwd * ((h3(i + 12_020) - 0.5) * 0.05 * radius);
+        let base = if h3(i + 12_030) < 0.55 {
+            0x9fc0ea
         } else {
-            arm + tight * (frac * wind + 0.22) + scatter + spin
+            0xdce8fa
         };
-        let bulge = if frac < 0.22 {
-            (1.0 - frac / 0.22) * 0.06 * radius
-        } else {
-            0.0
-        };
-        let yoff = (h3(i + 12_200) - 0.5) * (0.010 + 0.020 * (1.0 - frac)) * radius
-            + (h3(i + 12_300) - 0.5) * bulge;
-        let p = centre + vw.right * (a.cos() * rr) + vw.up * (a.sin() * rr * 0.90 + yoff);
-        let hc = h3(i + 12_400);
-        let base = if frac < 0.20 {
-            if hc < 0.5 + 0.3 * warm_core {
-                0xfff8e8
+        let k = (0.12 + 0.20 * h2(i + 12_040)) * vis;
+        dot(
+            s,
+            vw,
+            p,
+            (0.0060 + 0.0100 * h1(i + 12_050)) * (0.6 + 0.4 * vis),
+            mix_col(bg, base, k),
+        );
+    }
+
+    // Four spiral arms: blue-white grain, warm near the core.
+    for i in 0..56000u32 {
+        let hh = h1(i + 12_100);
+        let rr = radius * (0.12 + 0.88 * hh.powf(0.80));
+        let frac = rr / radius;
+        let arm = (i % 4) as f64 * (PI * 0.5);
+        let scatter = (h2(i + 12_110) - 0.5) * (0.08 + 0.13 * (1.0 - frac));
+        let wind = 9.0 * frac + 0.30;
+        let a = arm + wind + scatter + spin * (1.9 - 0.8 * frac);
+        let p = centre
+            + vw.right * (a.cos() * rr)
+            + vw.up * (a.sin() * rr * 0.97)
+            + vw.fwd * ((h3(i + 12_120) - 0.5) * 0.04 * radius);
+        let hc = h3(i + 12_130);
+        let base = if frac < 0.24 {
+            if hc < 0.45 + 0.30 * warm_core {
+                0xfff0c8
             } else {
-                0xffeccc
+                0xffe0a2
             }
-        } else if hc < 0.34 + 0.20 * warm_core {
-            0xffe9c8
-        } else if hc < 0.64 + 0.20 * warm_core {
+        } else if hc < 0.30 {
+            0xffeccc
+        } else if hc < 0.62 {
             0xe6f0ff
         } else if hc < 0.86 {
-            0xb4d0f6
+            0xa8c6f2
         } else {
-            0x86aae0
+            0x7f9fd8
         };
-        let along = (0.55 + 0.45 * h2(i + 12_500)).min(1.0);
-        let kd = if frac < 0.20 {
-            1.0
-        } else {
-            (1.05 - 0.72 * frac).clamp(0.22, 1.0)
-        };
-        let k = ((0.50 + 0.34 * h2(i + 12_600).powf(0.7))
-            * along
-            * vis
-            * kd
-            * if diffuse { 0.10 } else { 0.52 })
-        .min(1.0);
-        let size_factor = if frac < 0.25 { 0.85 } else { 1.0 };
-        let size = (0.0045 + 0.0090 * h1(i + 12_700).powf(1.8)) * (0.7 + 0.3 * vis) * size_factor;
-        dot(s, vw, p, size, mix_col(bg, base, k));
+        let k = ((0.60 + 0.40 * h2(i + 12_140)) * vis * (1.15 - 0.45 * frac)).min(1.0);
+        dot(
+            s,
+            vw,
+            p,
+            (0.0080 + 0.0130 * h1(i + 12_150).powf(1.6)) * (0.65 + 0.35 * vis),
+            mix_col(bg, base, k),
+        );
     }
-    s.group = BACKDROP;
-    glow(
+
+    // Compact warm bulge.
+    for i in 0..14000u32 {
+        let hh = h1(i + 12_200);
+        let rr = radius * 0.26 * hh.sqrt();
+        let a = h2(i + 12_210) * 2.0 * PI + spin * 2.2;
+        let p = centre
+            + vw.right * (a.cos() * rr)
+            + vw.up * (a.sin() * rr * 0.90)
+            + vw.fwd * ((h3(i + 12_220) - 0.5) * 0.02 * radius);
+        let base = if h3(i + 12_230) < 0.45 {
+            0xfff6dc
+        } else {
+            0xffcf8e
+        };
+        let k = ((0.55 + 0.45 * h2(i + 12_240)) * vis).min(1.0);
+        dot(
+            s,
+            vw,
+            p,
+            (0.0070 + 0.0110 * h1(i + 12_250)) * (0.7 + 0.3 * vis),
+            mix_col(bg, base, k),
+        );
+    }
+
+    s.group = FX;
+    disc(
         s,
         vw,
-        centre,
-        0.40 * radius * (0.6 + 0.4 * vis),
-        mix_col(bg, 0xdce8fa, 0.20 * vis),
-        bg,
-        10,
-    );
-    glow(
-        s,
-        vw,
-        centre,
-        0.24 * radius * (0.6 + 0.4 * vis),
-        mix_col(bg, 0xfff2d8, 0.95 * vis),
-        bg,
-        10,
+        centre + vw.fwd * 0.10,
+        0.09 * radius * (0.6 + 0.4 * vis),
+        0.09 * radius * (0.6 + 0.4 * vis) * 0.94,
+        mix_col(bg, 0xfff3d4, (0.92 * vis).min(1.0)),
+        28,
     );
 }
 
-/// Near-black canopy strip for the foggy opening and the newborn-sun dome.
 /// The reference shows a dark starred band with a faint grid above the mist,
 /// which the ground plane alone cannot produce once the camera looks down.
 fn canopy(s: &mut Scene, vw: &View, bottom_px: f64, vis: f64) {
@@ -506,27 +531,24 @@ fn draw_grid(
     }
 }
 
-const PEAKS: [f64; 8] = [0.55, 0.70, 0.88, 1.08, 1.32, 1.60, 1.95, 2.35];
-
+const PEAKS: [f64; 13] = [
+    0.55, 0.62, 0.70, 0.79, 0.89, 1.00, 1.12, 1.26, 1.42, 1.60, 1.80, 2.03, 2.30,
+];
 fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     let b = h1(i);
-    let (r, ring) = if b < 0.80 {
+    let (r, ring) = if b < 0.78 {
+        // Broad rings at the reference radii; the gaps between them stay dark.
         let k = (h2(i + 311) * PEAKS.len() as f64) as usize % PEAKS.len();
         let pk = PEAKS[k];
-        let dr = (h3(i) - 0.5) * 0.06 * pk;
+        let dr = (h3(i) - 0.5) * 0.045;
         ((pk + dr).max(0.45), 1.0)
-    } else if b < 0.86 {
+    } else if b < 0.93 {
         let u = h2(i + 777);
         (0.62 + 4.2 * u.powf(1.65), 0.0)
     } else {
         (0.42 + 0.62 * h2(i + 555) * h2(i + 555), 0.4)
     };
-    let r_cont = 0.45 + 1.95 * h2(i + 919).powf(0.80);
-    let r = if spiral > 0.001 {
-        r * (1.0 - spiral) + r_cont * spiral
-    } else {
-        r
-    };
+    // Radius stays on its band: blending it toward a random radius erased the rings.
     let a_uniform = h2(i + 5000) * 2.0 * PI;
     let arm = if i.is_multiple_of(2) { 0.0 } else { PI };
     let spin_disk = t * 0.42 / (0.55 + r.powf(1.15));
@@ -559,18 +581,18 @@ fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
     let y = (h3(i) - 0.5) * 2.0 * thick;
     let pos = v(a.cos() * rr, y, a.sin() * rr);
     let size = if ring > 0.5 {
-        0.0045 + 0.0035 * h3(i + 91)
+        0.0090 + 0.0060 * h3(i + 91)
     } else if spiral > 0.3 {
         0.006 + 0.009 * h2(i + 5200)
     } else {
-        0.006 + 0.011 * h2(i + 5200) * h2(i + 5200) + 0.006 * (h3(i) > 0.93) as i32 as f64
+        0.008 + 0.012 * h2(i + 5200) * h2(i + 5200) + 0.006 * (h3(i) > 0.93) as i32 as f64
     };
     let warm_p = if spiral > 0.3 {
         (0.34 - 0.48 * rr).max(0.02)
     } else if ring > 0.5 {
-        0.88 - 0.20 * (r / 2.9).min(1.0)
+        0.86 - 0.32 * (r / 2.4).min(1.0)
     } else {
-        (0.30 - 0.18 * r).max(0.03)
+        (0.52 - 0.14 * r).max(0.03)
     };
     let hc = h3(i);
     let base = if hc < warm_p {
@@ -589,7 +611,7 @@ fn disk_particle(i: u32, t: f64, spiral: f64, settle: f64) -> (V, f64, u32) {
         0x6f88ab
     };
     let shade = if ring > 0.5 {
-        0.92 + 0.08 * h2(i + 71)
+        0.55 + 0.30 * h2(i + 71)
     } else {
         0.10 + 0.20 * h2(i + 71).powf(0.7)
     };
@@ -701,10 +723,10 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
     s.low = rgb(low);
     s.far_fog = 46.0;
     let keys: [(f64, V, V, f64); 4] = [
-        (26.75, v(0.22, 0.55, 3.6), v(0.02, 0.02, 0.0), 32.0),
-        (28.25, v(0.10, 0.42, 3.1), v(0.00, 0.00, 0.0), 32.0),
-        (30.2, v(0.16, 0.46, 3.2), v(0.00, 0.02, 0.0), 32.5),
-        (33.25, v(0.40, 0.64, 3.9), v(0.00, 0.04, 0.0), 33.0),
+        (26.75, v(0.55, 0.95, 5.4), v(0.0, 0.08, 0.0), 32.0),
+        (28.25, v(0.35, 0.66, 4.9), v(0.0, 0.04, 0.0), 32.0),
+        (30.2, v(0.42, 0.74, 5.1), v(0.0, 0.06, 0.0), 32.5),
+        (33.25, v(0.85, 1.05, 6.1), v(0.0, 0.10, 0.0), 33.0),
     ];
     let (eye, look, lens) = cam_at(&keys, t);
     s.camera(eye, look, lens);
@@ -760,7 +782,7 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
 
     // Earth: darker globe with bright cloud glints on the upper left.
     let earth = v(0.0, 0.0, 0.0);
-    let er = 0.46;
+    let er = 0.40;
     s.group = BACKDROP;
     glow(
         s,
@@ -772,7 +794,7 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
         9,
     );
     s.group = LEAD;
-    ball_at(s, earth, er, 0x2f6ba0, 36);
+    ball_at(s, earth, er, 0x27577f, 36);
     s.group = FX;
     for i in 0..160u32 {
         let a = h1(i + 7100) * 2.0 * PI;
@@ -814,12 +836,12 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
 
     // Theia approaches from the upper left and merges at ~28.25 s.
     let contact_t = 28.25;
-    let contact = v(-0.50, 0.10, 0.10);
+    let contact = v(-0.42, 0.06, 0.05);
     if t < contact_t {
         let u = ((t - 26.75) / (contact_t - 26.75)).clamp(0.0, 1.0);
         let ease = u * u * (1.6 - 0.6 * u);
-        let p = v(-2.50, 0.98, 0.60).lerp(contact, ease.clamp(0.0, 1.0));
-        let tr = 0.22 * (1.0 - 0.25 * smooth(contact_t - 0.25, contact_t, t));
+        let p = v(-1.55, 0.72, 0.35).lerp(contact, ease.clamp(0.0, 1.0));
+        let tr = 0.26 * (1.0 - 0.25 * smooth(contact_t - 0.25, contact_t, t));
         s.group = BACKDROP;
         glow(
             s,
@@ -831,7 +853,7 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
             8,
         );
         s.group = LEAD;
-        ball_at(s, p, tr, 0xa99785, 18);
+        ball_at(s, p, tr, 0x8f9298, 18);
         // Small debris halo trailing Theia.
         s.group = FX;
         for j in 0..40u32 {
@@ -866,40 +888,51 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
                 10,
             );
         }
-        // Warm debris swirl wrapping the left side of Earth.
-        for i in 0..4400u32 {
+        // Hot plume at the impact point, then the warm swirl around the left limb.
+        let hot = after * (1.0 - smooth(0.2, 2.2, dt));
+        if hot > 0.01 {
+            glow(
+                s,
+                &vw,
+                contact + vw.right * (-0.10) + vw.up * 0.06,
+                0.30 + 0.22 * hot,
+                mix_col(bg, 0xffe6b0, 0.85 * hot),
+                bg,
+                12,
+            );
+        }
+        for i in 0..6000u32 {
             let hh = h1(i + 4100);
-            let base_a = PI + (h2(i + 4100) - 0.5) * 1.9;
+            let base_a = PI + 0.15 + (h2(i + 4100) - 0.5) * 1.5;
             let rad = (0.10
-                + (0.95 * hh.powf(0.65) + 0.22 * h2(i + 4200)) * smooth(0.0, 1.6, dt).powf(0.5))
-            .min(1.55);
+                + (0.72 * hh.powf(0.80) + 0.18 * h2(i + 4200)) * smooth(0.0, 1.6, dt).powf(0.5))
+            .min(0.95);
             let swirl = -dt * (0.55 + 0.5 * h3(i + 4100)) / (0.35 + rad);
             let ang = base_a + swirl;
             let p = contact
                 + vw.right * (ang.cos() * rad)
                 + vw.up * (ang.sin() * rad * 0.92 + 0.05)
                 + vw.fwd * ((h1(i + 4300) - 0.5) * 0.35 * rad + 0.08);
-            let upper = ang.sin();
-            let base = if upper > 0.20 && h3(i + 4500) < 0.70 {
+            let base = if rad < 0.34 {
+                0xfff0c8
+            } else if h3(i + 4500) < 0.55 {
                 0xffc06a
-            } else if h3(i + 4500) < 0.50 {
-                0xffe9c4
             } else if h3(i + 4500) < 0.86 {
                 0xe8933e
             } else {
                 0xc4d6ec
             };
-            let k = (0.42 + 0.58 * h2(i + 4600)) * after * fade_after * (1.0 - 0.30 * (rad / 1.45));
+            let k = (0.58 + 0.42 * h2(i + 4600)) * after * fade_after * (1.0 - 0.22 * (rad / 1.05));
             dot(
                 s,
                 &vw,
                 p,
-                (0.004 + 0.007 * h3(i + 4700).powf(2.0)) * fade_after,
+                (0.007 + 0.011 * h3(i + 4700).powf(2.0)) * fade_after,
                 mix_col(bg, base, k),
             );
         }
         // Fine white stream falling to the lower left.
-        for i in 0..2400u32 {
+        for i in 0..900u32 {
             let u = h1(i + 5100);
             let along = smooth(0.0, 2.6, dt) * (0.15 + 1.3 * u);
             let p = earth
@@ -909,7 +942,7 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
                 + vw.right * ((h2(i + 5300) - 0.5) * (0.18 + 0.55 * along))
                 + vw.up * ((h3(i + 5300) - 0.5) * (0.14 + 0.50 * along));
             let k =
-                (0.25 + 0.60 * h2(i + 5400)) * after * fade_after * (1.0 - smooth(2.8, 3.6, along));
+                (0.18 + 0.42 * h2(i + 5400)) * after * fade_after * (1.0 - smooth(2.8, 3.6, along));
             dot(
                 s,
                 &vw,
@@ -946,11 +979,11 @@ fn stage_collision(s: &mut Scene, t: f64, high: u32, low: u32) {
     let moon = smooth(30.3, 31.2, t);
     if moon > 0.01 {
         let drift = (t - 30.3).max(0.0) * 0.10;
-        let mp = earth + vw.right * (0.38 + drift) + vw.up * (-0.20 - drift * 0.4) + vw.fwd * 0.22;
+        let mp = earth + vw.right * (0.78 + drift) + vw.up * (0.42 - drift * 0.4) + vw.fwd * 0.10;
         s.group = BACKDROP;
-        glow(s, &vw, mp, 0.12, mix_col(bg, 0xd8d2c4, 0.30 * moon), bg, 6);
+        glow(s, &vw, mp, 0.11, mix_col(bg, 0xd8d2c4, 0.32 * moon), bg, 6);
         s.group = LEAD;
-        ball_at(s, mp, 0.055 * moon, 0xc9c2b6, 16);
+        ball_at(s, mp, 0.065 * moon, 0xc9c2b6, 16);
     }
 }
 
@@ -1082,18 +1115,18 @@ fn matter_arcs(s: &mut Scene, vw: &View, centre: V, t: f64, amt: f64, bg: u32) {
     // (r0, dr, a0_deg, da_deg, col, width, bright)
     let arcs = [
         (
-            1.42f64,
-            0.95,
-            214.0f64,
-            78.0f64,
+            1.30f64,
+            0.90,
+            195.0f64,
+            128.0f64,
             0xeaf3ffu32,
             0.050f64,
-            1.0f64,
+            0.92f64,
         ),
-        (1.66, 0.90, 206.0, 84.0, 0xfff2e2, 0.046, 0.95),
-        (1.88, 1.05, 212.0, 78.0, 0xffb45f, 0.052, 0.92),
-        (2.14, 1.00, 205.0, 82.0, 0xff9d4a, 0.046, 0.85),
-        (2.40, 0.95, 214.0, 76.0, 0xffb45f, 0.044, 0.78),
+        (1.55, 0.90, 197.0, 126.0, 0xfff2e2, 0.048, 0.88),
+        (1.80, 1.00, 199.0, 124.0, 0xffd9a0, 0.050, 0.85),
+        (2.10, 1.00, 201.0, 122.0, 0xffb45f, 0.046, 0.78),
+        (2.45, 0.95, 203.0, 120.0, 0xff9d4a, 0.044, 0.70),
     ];
     for (k, &(r0, dr, a0, da, col, w, br)) in arcs.iter().enumerate() {
         let a0r = a0.to_radians() + drift;
@@ -1129,92 +1162,102 @@ fn matter_arcs(s: &mut Scene, vw: &View, centre: V, t: f64, amt: f64, bg: u32) {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn bh_scene(s: &mut Scene, vw: &View, t: f64, centre: V, bg: u32, bh: f64) {
+fn bh_scene(s: &mut Scene, vw: &View, _t: f64, centre: V, bg: u32, bh: f64) {
     if bh <= 0.01 {
         return;
     }
-    // Wide warm halo, then the bright inner ring.
-    s.group = BACKDROP;
-    glow(
-        s,
-        vw,
-        centre,
-        2.55 * (0.7 + 0.3 * bh),
-        mix_col(bg, 0xa9764a, 0.20 * bh),
-        bg,
-        10,
-    );
+    // Black shadow first: the near side of the disk crosses in front of it.
     s.group = FX;
-    glow(
-        s,
-        vw,
-        centre,
-        1.55,
-        mix_col(bg, 0xffe6ab, 0.80 * bh),
-        bg,
-        12,
-    );
-    // Accretion disk particles in a tilted plane around the hole.
-    for i in 0..3800u32 {
-        let u = h1(i + 6100);
-        let r = (0.78 + 2.10 * u.powf(1.30)) * bh;
-        let a = h2(i + 6100) * 2.0 * PI + t * (1.15 / (0.55 + r * 0.8));
-        let yy = (h3(i + 6100) - 0.5) * 0.13 * (0.5 + r * 0.25);
-        let p = centre
-            + vw.right * (a.cos() * r)
-            + vw.up * (a.sin() * r * 0.24 + yy)
-            + vw.fwd * (0.03 + 0.10 * (a.sin() * 0.5 + 0.5));
-        let base = if h3(i + 6200) < 0.45 {
-            0xfff2cf
-        } else if h3(i + 6200) < 0.82 {
-            0xf5b36c
-        } else {
-            0xfff9f0
-        };
-        let k = (0.45 + 0.55 * h2(i + 6300)) * bh;
-        dot(
-            s,
-            vw,
-            p,
-            (0.013 + 0.019 * h1(i + 6400).powf(1.6)) * bh,
-            mix_col(bg, base, k),
-        );
-    }
-    // Thin vertical lensed crescents flanking the shadow.
-    for &side in &[-1.0f64, 1.0] {
-        for j in 0..64u32 {
-            let v = j as f64 / 63.0;
-            let yy = -0.46 + 4.10 * v;
-            let xx = side * (1.24 + 0.26 * v * v);
-            let k = (0.62 * (v * PI).sin().max(0.0) + 0.10) * bh;
-            let p = centre + vw.right * xx + vw.up * yy + vw.fwd * 0.55;
-            dot(s, vw, p, 0.020 * bh, mix_col(bg, 0xfff6dc, k.min(1.0)));
+    disc(s, vw, centre, 0.52 * bh, 0.52 * bh, un(0x000000), 48);
+    // Accretion disk: smooth tilted bands with Doppler beaming.
+    let tilt = 0.42f64;
+    let cu = vw.right * tilt.cos() + vw.up * tilt.sin();
+    let cv = vw.right * (-tilt.sin()) + vw.up * (tilt.cos() * 0.24);
+    for k in 0..14u32 {
+        let u0 = k as f64 / 14.0;
+        let u1 = (k + 1) as f64 / 14.0;
+        let r0 = (0.66 + 1.55 * u0.powf(1.30)) * bh;
+        let r1 = (0.66 + 1.55 * u1.powf(1.30)) * bh;
+        let heat = (1.0 - 0.55 * u0).clamp(0.0, 1.0);
+        for j in 0..180u32 {
+            let a0 = j as f64 / 180.0 * 2.0 * PI;
+            let a1 = (j + 1) as f64 / 180.0 * 2.0 * PI;
+            let beam0 = 0.55 + 0.45 * (a0 - 0.7).cos();
+            let beam1 = 0.55 + 0.45 * (a1 - 0.7).cos();
+            let p00 = centre
+                + cu * (a0.cos() * r0)
+                + cv * (a0.sin() * r0)
+                + vw.fwd * (0.12 * a0.sin() - 0.02);
+            let p10 = centre
+                + cu * (a1.cos() * r0)
+                + cv * (a1.sin() * r0)
+                + vw.fwd * (0.12 * a1.sin() - 0.02);
+            let p11 = centre
+                + cu * (a1.cos() * r1)
+                + cv * (a1.sin() * r1)
+                + vw.fwd * (0.12 * a1.sin() - 0.02);
+            let p01 = centre
+                + cu * (a0.cos() * r1)
+                + cv * (a0.sin() * r1)
+                + vw.fwd * (0.12 * a0.sin() - 0.02);
+            let col = if u0 < 0.30 {
+                mix_col(bg, 0xfffbf0, heat * beam0 * bh)
+            } else if u0 < 0.65 {
+                mix_col(bg, 0xffe0a8, 0.92 * heat * beam0 * bh)
+            } else {
+                mix_col(bg, 0xffb470, 0.72 * heat * beam0 * bh)
+            };
+            let col = if beam1 > beam0 {
+                dim_col(col, 0.92)
+            } else {
+                col
+            };
+            s.quad(p00, p10, p11, p01, col);
         }
     }
-    // Hot lower arc hugging the shadow, as in the reference still.
-    s.group = FX;
-    for i in 0..1400u32 {
-        let u = h1(i + 6600);
-        let ang = PI * (1.06 + 0.88 * u);
-        let rr = (0.78 + 0.44 * h2(i + 6600).powf(1.4)) * bh;
-        let p = centre
-            + vw.right * (ang.cos() * rr)
-            + vw.up * (ang.sin() * rr * 0.72 - 0.10 * bh)
-            + vw.fwd * 0.06;
-        let k = (0.35 + 0.55 * h3(i + 6600)).min(1.0) * bh;
-        dot(s, vw, p, 0.016 * bh, mix_col(bg, 0xffcf82, k));
+    // Lensed far side bent over the top of the shadow.
+    for k in 0..4u32 {
+        let r0 = (0.62 + 0.055 * k as f64) * bh;
+        let r1 = r0 + 0.055 * bh;
+        for j in 0..90u32 {
+            let a0 = 0.18 + j as f64 / 90.0 * 2.78;
+            let a1 = 0.18 + (j + 1) as f64 / 90.0 * 2.78;
+            let p00 = centre
+                + vw.right * (a0.cos() * r0)
+                + vw.up * (a0.sin() * r0 * 0.96)
+                + vw.fwd * (-0.05);
+            let p10 = centre
+                + vw.right * (a1.cos() * r0)
+                + vw.up * (a1.sin() * r0 * 0.96)
+                + vw.fwd * (-0.05);
+            let p11 = centre
+                + vw.right * (a1.cos() * r1)
+                + vw.up * (a1.sin() * r1 * 0.96)
+                + vw.fwd * (-0.05);
+            let p01 = centre
+                + vw.right * (a0.cos() * r1)
+                + vw.up * (a0.sin() * r1 * 0.96)
+                + vw.fwd * (-0.05);
+            s.quad(
+                p00,
+                p10,
+                p11,
+                p01,
+                mix_col(bg, 0xfff4dc, (0.60 - 0.06 * k as f64) * bh),
+            );
+        }
     }
-    // Black core.
-    s.group = LEAD;
-    ball_at(s, centre, 0.68 * bh, un(0x000000), 28);
     // Photon ring hugging the silhouette.
-    s.group = FX;
-    for j in 0..140u32 {
-        let a = j as f64 / 140.0 * 2.0 * PI + t * 0.2;
-        let rr = 0.88 * bh;
-        let p = centre + vw.right * (a.cos() * rr) + vw.up * (a.sin() * rr);
-        let fl = 0.88 + 0.12 * (a * 3.0).sin();
-        dot(s, vw, p, 0.038 * bh, dim_col(0xffffff, fl * bh));
+    for j in 0..150u32 {
+        let a0 = j as f64 / 150.0 * 2.0 * PI;
+        let a1 = (j + 1) as f64 / 150.0 * 2.0 * PI;
+        let r0 = 0.585 * bh;
+        let r1 = 0.625 * bh;
+        let p00 = centre + vw.right * (a0.cos() * r0) + vw.up * (a0.sin() * r0) + vw.fwd * (-0.06);
+        let p10 = centre + vw.right * (a1.cos() * r0) + vw.up * (a1.sin() * r0) + vw.fwd * (-0.06);
+        let p11 = centre + vw.right * (a1.cos() * r1) + vw.up * (a1.sin() * r1) + vw.fwd * (-0.06);
+        let p01 = centre + vw.right * (a0.cos() * r1) + vw.up * (a0.sin() * r1) + vw.fwd * (-0.06);
+        s.quad(p00, p10, p11, p01, mix_col(bg, 0xffffff, 0.85 * bh));
     }
 }
 
@@ -1316,7 +1359,7 @@ fn draw_disk(
         return;
     }
     s.group = FX;
-    let size_k = 0.30 + 0.22 * bright.min(1.0);
+    let size_k = (0.50 + 0.25 * bright.min(1.0)) * 0.80;
     for i in 0..DISK_N {
         let (pos, size, col) = disk_particle(i, t, spiral, settle);
         if col == 0 {
@@ -1338,16 +1381,16 @@ fn draw_sun(s: &mut Scene, vw: &View, pos: V, t: f64, vis: f64, scale_r: f64, ga
         return;
     }
     let ignite = smooth(3.4, 6.2, t);
-    let r = (0.17 + 0.13 * ignite) * vis * scale_r * (1.0 - 0.55 * gal);
+    let r = (0.10 + 0.07 * ignite) * vis * scale_r * (1.0 - 0.55 * gal);
     let glow_amt = (0.28 + 0.72 * ignite) * vis;
-    let rad = (0.62 + 0.58 * ignite) * scale_r;
+    let rad = (0.50 + 0.45 * ignite) * scale_r;
     // The halo fades outward into rust, never into a pale dome: the reference
     // glow is warm at the core and disappears in the grey mist.
     let halo = (1.0 - 0.92 * gal).clamp(0.0, 1.0);
     let fog = mix_col(bg, 0xa8b2c0, 0.45);
     let outer = mix_col(fog, 0xe8a766, 0.30 * glow_amt * halo);
     let mid = mix_col(fog, 0xffcf8e, 0.62 * glow_amt * halo);
-    s.group = BACKDROP;
+    s.group = OVERLAY;
     if glow_amt > 0.02 && halo > 0.02 {
         soft_disc(
             s,
@@ -1374,16 +1417,16 @@ fn draw_sun(s: &mut Scene, vw: &View, pos: V, t: f64, vis: f64, scale_r: f64, ga
             40,
         );
     }
-    // Emissive body: flat discs, never shaded like a planet.
-    s.group = LEAD;
+    // Emissive body: flat discs, never shaded like a planet, never shadow-casting.
+    s.group = OVERLAY;
     disc(s, vw, pos, r * 1.10, r * 1.10, un(0xe8a45c), 40);
     disc(
         s,
         vw,
         pos,
-        (r * 0.62).max(0.0015),
-        (r * 0.62).max(0.0015),
-        un(0xfffdf6),
+        (r * 0.50).max(0.0015),
+        (r * 0.50).max(0.0015),
+        un(0xfff4cc),
         36,
     );
 }
@@ -1398,6 +1441,8 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         now
     };
     s.sun = v(-0.45, 0.75, 0.5);
+    // No contact shadows in space: the projected disk turned into a grey sheet over the sun.
+    s.shadows = false;
 
     if vshot == 1 {
         stage_collision(s, vt, 0x0a101c, 0x2b3a55);
@@ -1419,7 +1464,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         s.camera(eye, look, lens);
         let warm = smooth(0.0, 5.0, vt);
         let high = mix_col(0x02040a, 0x04060d, warm);
-        let low = mix_col(0x333e52, 0x323d50, warm);
+        let low = mix_col(0x232c3c, 0x232d3d, warm);
         s.high = rgb(high);
         s.low = rgb(low);
         s.far_fog = mix(34.0, 30.0, warm);
@@ -1438,7 +1483,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             190.0,
             130.0,
             0xa8b2c0,
-            0.46 * fog,
+            0.20 * fog,
             bg,
             1,
             3200,
@@ -1452,7 +1497,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             160.0,
             150.0,
             0x99a5b6,
-            0.40 * fog,
+            0.17 * fog,
             bg,
             2,
             2600,
@@ -1466,7 +1511,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             280.0,
             130.0,
             0x8c99ab,
-            0.38 * fog,
+            0.16 * fog,
             bg,
             3,
             2800,
@@ -1480,31 +1525,15 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             330.0,
             90.0,
             0x95a2b4,
-            0.28 * fog,
+            0.12 * fog,
             bg,
             4,
             2200,
         );
         draw_stars(s, &vw, 0.70 * settle, bg);
-        draw_sun(s, &vw, v(0.0, 0.0, 0.0), vt, 1.0, 1.0, 0.0, bg);
+        draw_sun(s, &vw, v(0.0, 0.02, 0.0), vt, 1.0, 1.0, 0.0, bg);
         let bright = smooth(5.2, 8.6, vt);
         draw_disk(s, &vw, vt, 0.0, bright, 0.35, settle);
-        // Ring lines on top of the dust: the reference shows crisp rings.
-        let ring_vis = smooth(9.5, 13.5, vt) * (1.0 - smooth(24.8, 26.7, vt));
-        if ring_vis > 0.01 {
-            s.group = FX;
-            for rr in PEAKS {
-                dot_ring(
-                    s,
-                    &vw,
-                    rr,
-                    900,
-                    0.0070,
-                    dim_col(0xe8f0fa, 0.85 * ring_vis),
-                    0.01,
-                );
-            }
-        }
         // Concentric ripples in the mist around the disk.
         let rip = (1.0 - 0.55 * smooth(12.0, 22.0, vt)).clamp(0.0, 1.0);
         s.group = FX;
@@ -1563,9 +1592,9 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         (33.25, v(0.00, 3.55, 11.4), v(0.0, 0.03, 0.0), 31.5),
         (36.8, v(0.12, 3.50, 11.1), v(0.0, 0.02, 0.0), 31.5),
         (39.3, v(0.08, 3.48, 11.2), v(0.0, 0.02, 0.0), 32.0),
-        (42.2, v(0.00, 3.20, 11.2), v(0.0, -0.35, 0.0), 32.0),
-        (47.0, v(0.22, 2.66, 11.0), v(0.0, -1.20, 0.0), 32.0),
-        (56.0, v(0.18, 2.62, 10.8), v(0.0, -1.20, 0.0), 32.0),
+        (42.2, v(0.00, 3.20, 11.2), v(0.0, -2.20, 0.0), 32.0),
+        (47.0, v(0.22, 3.18, 11.0), v(0.0, -2.62, 0.0), 32.0),
+        (56.0, v(0.18, 3.10, 10.8), v(0.0, -2.55, 0.0), 32.0),
         (58.0, v(0.10, 3.30, 10.9), v(0.0, -1.06, 0.0), 32.0),
         (59.4, v(0.05, 4.30, 10.2), v(0.0, -2.30, 0.0), 31.5),
         (60.8, v(0.00, 4.90, 9.8), v(0.0, -3.80, 0.0), 31.5),
@@ -1608,7 +1637,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     let bg = low;
 
     let line_vis = if vt < 72.2 {
-        (0.165 + 0.035 * smooth(33.25, 42.0, vt) - 0.045 * bh_deep).max(0.085)
+        (0.34 + 0.10 * smooth(33.25, 42.0, vt) - 0.12 * bh_deep).max(0.14)
     } else {
         0.28 * (1.0 - smooth(74.2, 75.5, vt))
     };
@@ -1869,7 +1898,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             &vw,
             centre,
             vt,
-            1.72 * (0.82 + 0.18 * smooth(40.4, 43.2, vt)) * (1.0 + 0.12 * smooth(44.0, 55.0, vt)),
+            1.70 * (0.82 + 0.18 * smooth(40.4, 43.2, vt)) * (1.0 + 0.10 * smooth(44.0, 55.0, vt)),
             gal,
             bg,
             1.0,
@@ -1903,13 +1932,13 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     }
 
     // Observed / predicted rotation arcs under the galaxy.
-    let arcs_amt = smooth(47.0, 49.5, vt) * (1.0 - smooth(55.0, 57.5, vt));
+    let arcs_amt = smooth(47.5, 49.0, vt) * (1.0 - smooth(55.0, 57.5, vt));
     matter_arcs(s, &vw, centre, vt, arcs_amt, bg);
 
     // Collapsing cloud: dense spiral with a warm core.
     if cloud > 0.01 {
         let shrink = smooth(69.8, 72.2, vt);
-        let cr = 2.15 * (1.0 - 0.34 * shrink);
+        let cr = 1.55 * (1.0 - 0.34 * shrink);
         draw_galaxy(s, &vw, centre, vt, cr, cloud, bg, 1.25, 0.20);
         let core_r = mix(0.24, 0.15, shrink) * (0.5 + 0.5 * cloud);
         s.group = BACKDROP;
@@ -1917,8 +1946,8 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             s,
             &vw,
             centre,
-            0.85,
-            mix_col(bg, 0xffe6b0, 0.60 * cloud),
+            0.34,
+            mix_col(bg, 0xffe6b0, 0.55 * cloud),
             bg,
             10,
         );
@@ -1926,8 +1955,8 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             s,
             &vw,
             centre,
-            0.42,
-            mix_col(bg, 0xfff7de, 0.95 * cloud),
+            0.18,
+            mix_col(bg, 0xfff7de, 0.90 * cloud),
             bg,
             10,
         );
@@ -1946,17 +1975,20 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     if new_sun_vis > 0.01 {
         s.group = BACKDROP;
         new_sun_dots(s, &vw, plane_y, vt, new_sun_vis, bg);
-        glow(
+        soft_disc(
             s,
             &vw,
             centre,
-            0.90,
-            mix_col(bg, 0xffffff, new_sun_vis),
-            bg,
-            10,
+            0.95,
+            0.30 * new_sun_vis.max(0.2),
+            mix_col(bg, 0xffffff, 0.85 * new_sun_vis),
+            mix_col(bg, 0xffe9c0, 0.30 * new_sun_vis),
+            0.75 * new_sun_vis,
+            18,
+            40,
         );
         s.group = LEAD;
-        ball_at(s, centre, 0.14 * new_sun_vis, 0xfff8ea, 22);
+        ball_at(s, centre, 0.10 * new_sun_vis, 0xfff8ea, 22);
     }
 }
 
