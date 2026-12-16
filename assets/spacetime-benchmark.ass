@@ -55,7 +55,8 @@ Dialogue: 0,0:01:00.80,0:01:05.00,Mid,,0,0,0,,{\an5\pos(180,128)\fsp0.8}BLACK HO
 Dialogue: 0,0:01:05.00,0:01:07.80,Title,,0,0,0,,{\an5\pos(180,104)}A STAR, TORN APART
 Dialogue: 0,0:01:08.30,0:01:09.20,Small,,0,0,0,,{\an5\pos(180,358)\fsp1.8}BLACK HOLE
 
-Dialogue: 0,0:01:12.60,0:01:15.90,Title,,0,0,0,,{\an5\pos(180,104)}ANOTHER SUN BEGINS
+Dialogue: 0,0:01:12.20,0:01:13.60,Title,,0,0,0,,{\an5\pos(180,104)}ANOTHER SUN BEGINS
 Dialogue: 0,0:01:09.00,0:01:12.40,Box,,0,0,0,,{\an5\pos(180,481)}A CLOUD COLLAPSES\NAGAIN
+Dialogue: 0,0:01:13.40,0:01:15.50,Small,,0,0,0,,{\an5\pos(180,366)\fsp1.4}NEW SUN
 Dialogue: 0,0:01:15.60,0:01:16.80,Title,,0,0,0,,{\an5\pos(180,104)}MASS BENDS SPACETIME
 Dialogue: 0,0:01:15.60,0:01:16.86,Small,,0,0,0,,{\an5\pos(214,334)\fsp1.6}SUN
