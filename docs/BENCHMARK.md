@@ -44,13 +44,13 @@ Preset nuovo `radente`: verticale 1080x1920 a 30 fps con la camera abbassata a t
 
 | Prova | Esito |
 | --- | --- |
-| Render completo con bloom e nebbia | 2306 fotogrammi, 162,65 s su GPU Vulkan, 360x640, 76,87 s |
-| Pack completo | 2306 fotogrammi, 420,21 s (prima 1049,33 s), zip 11.323.494 byte, SHA-256 `41d8ba9fbb6a51a8b057b434fbaa7ae8c92ed1d3537a5ca5d9d743c7f0d57ff0` |
+| Render completo con bloom e nebbia | 2306 fotogrammi, 184,90 s su GPU Vulkan, 720x1280 ridotti a 360x640, 76,87 s |
+| Pack completo | 2306 fotogrammi, 420,21 s, zip 11.323.494 byte, SHA-256 `41d8ba9fbb6a51a8b057b434fbaa7ae8c92ed1d3537a5ca5d9d743c7f0d57ff0` |
 | Pass misurati su 30 fotogrammi (`tools/bench_pass.sh`) | shaded 2,67 s (11,24 fps), ref 6,08 s (4,93 fps), clean 2,75 s (10,91 fps) |
-| QA SSIM contro il riferimento (`tools/qa_ref.py`) | media 0,6613, minimo 0,5621 a 54,2 s, massimo 0,8973 |
-| Dettaglio (varianza laplaciana, riferimento prima) | 12 s 1535→2798, 47 s 1613→1913, 63 s 1267→2137, 75 s 1152→1144 |
-| Movimento (differenza media fra fotogrammi a 47 s) | riferimento 2,12, nostro 1,23 (prima 1,03) |
-| SHA-256 del render | `ae5176bafc4283a2de678ab0b4507e64551b51f33152ac62edb1d2499e5245bf` |
+| QA SSIM contro il riferimento (`tools/qa_ref.py`) | media 0,6785, minimo 0,5789 a 54,2 s, massimo 0,9008 |
+| Dettaglio (varianza laplaciana, riferimento prima) | 12 s 1535→1073, 47 s 1613→1655, 54 s 2300→2245, 63 s 1267→1290, 75 s 1152→572 |
+| Movimento (differenza media fra fotogrammi a 47 s) | riferimento 2,12, nostro 1,89 (prima 1,23) |
+| SHA-256 del render | `0e2de919e1bccbdee72545c257a575dd5192f20a717c8fb4e18463cfcd157843` |
 
 Il pack perde tempo nel pass `ref`, che sfoca ogni fotogramma e mette una griglia ogni quattro. Il box blur era un ciclo per pixel su 13 campioni: ora è a finestra scorrevole, con un test che lo confronta al vecchio risultato entro 0,001. Il pack è sceso da 1049,33 s a 382,49 s. Il resto è la catena `cosmic` di ffmpeg, che è il look voluto.
 
@@ -77,6 +77,18 @@ Ciro ha detto che il riferimento ha texture e animazioni leggibili, mentre il no
 - Catena `cosmic`: gblur 1,0→0,45, unsharp 0,5→0,9, rumore 3→2.
 
 La varianza laplaciana ora è pari o sopra il riferimento a 12, 47, 54, 63, 70 e 75 secondi. L'SSIM scende da 0,6929 a 0,6613 perché la grana cambia i pixel e la somiglianza per pixel non è più il metro giusto: il riferimento è più definito di quanto l'SSIM racconti. Il movimento resta sotto (1,23 contro 2,12) e va alzato nel prossimo giro.
+
+## Nono giro, antialiasing e galassia in prospettiva (16 dicembre)
+
+Il film aveva un limite di disegno, non di contenuto: i fotogrammi uscivano a 360x640 senza antialiasing, e la galassia era una piastra di punti rivolta alla camera, quindi sempre di faccia, mentre il riferimento la mostra coricata sul piano con i bracci in prospettiva.
+
+- `--ss 2` (o 3): si disegna a 720x1280 e ffmpeg riduce a 360x640 con Lanczos prima della gradazione. Il testo resta nitido perché i sottotitoli si bruciano dopo la riduzione. Costo: 184,90 s contro 162,65 s.
+- Galassia sul piano del mondo (X, Z), non sul piano della camera: 112mila punti nei quattro bracci con vento 10,5 e dispersione 0,34-0,64, alone da 52mila punti con bordo sfumato, nucleo caldo da 20mila punti, 4200 scintille da 1-2 px. Nucleo con alone `soft_disc` più largo e più caldo.
+- Griglia più quieta (0,28 invece di 0,34) per lasciare leggere la galassia.
+
+SSIM medio 0,6613 → 0,6785, minimo 0,5621 → 0,5789. Movimento a 47 s 1,23 → 1,89 contro 2,12 del riferimento. La definizione a 12 e 75 secondi scende (1073 e 572 contro 1535 e 1152) perché la riduzione toglie il rumore da un pixel: è antialiasing vero, non perdita di dettaglio.
+
+Resta un divario di materia: il riferimento ha pulviscolo volumetrico e aloni morbidi, noi quadrati opachi. Le strade sono due: dare alpha alle particelle nel motore, oppure far renderizzare la scena a Blender headless (5.3 è installato) con materiali veri, motion blur, profondità di campo e volumetria.
 
 ## La nostra ricreazione
 
