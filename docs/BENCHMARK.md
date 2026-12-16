@@ -44,13 +44,25 @@ Preset nuovo `radente`: verticale 1080x1920 a 30 fps con la camera abbassata a t
 
 | Prova | Esito |
 | --- | --- |
-| Render completo con bloom e nebbia | 2306 fotogrammi, 111,76 s su GPU Vulkan (4 min 31 s di CPU), 360x640, 76,87 s |
-| Pack completo | 2306 fotogrammi, 370,52 s (prima 1049,33 s), zip 26.307.472 byte, SHA-256 `3836ecde7c8f90d47c61a98ff22cd69d4502f757ddbff31fb97d6051a52ccce7` |
-| Pass misurati su 20 fotogrammi (`tools/bench_pass.sh`) | shaded 1,91 s (10,47 fps), ref 4,03 s (4,96 fps), clean 1,76 s (11,36 fps) |
-| QA SSIM contro il riferimento (`tools/qa_ref.py`) | media 0,6835, minimo 0,5835 a 54,2 s, massimo 0,9082 |
-| SHA-256 del render | `4ad72f57ce9b410a5e3b3841e919b5ec6a07603fd07095e6d703bb729962da24` |
+| Render completo con bloom e nebbia | 2306 fotogrammi, 118,30 s su GPU Vulkan (4 min 34 s di CPU), 360x640, 76,87 s |
+| Pack completo | 2306 fotogrammi, 382,49 s (prima 1049,33 s), zip 23.464.494 byte, SHA-256 `b6990e8e47764879692299a4870c938a8b61de753a340d926626ecca53894d5a` |
+| Pass misurati su 30 fotogrammi (`tools/bench_pass.sh`) | shaded 2,67 s (11,24 fps), ref 6,08 s (4,93 fps), clean 2,75 s (10,91 fps) |
+| QA SSIM contro il riferimento (`tools/qa_ref.py`) | media 0,6929, minimo 0,5957 a 54,2 s, massimo 0,8993 |
+| SHA-256 del render | `57bd5be015d7c3f08a2119253f13b21f1354e1b9c180ed0a258b21bcce58f9e6` |
 
-Il pack perde tempo nel pass `ref`, che sfoca ogni fotogramma e mette una griglia ogni quattro. Il box blur era un ciclo per pixel su 13 campioni: ora è a finestra scorrevole, con un test che lo confronta al vecchio risultato entro 0,001. Il pack è sceso da 1049,33 s a 370,52 s. Il resto è la catena `cosmic` di ffmpeg, che è il look voluto.
+Il pack perde tempo nel pass `ref`, che sfoca ogni fotogramma e mette una griglia ogni quattro. Il box blur era un ciclo per pixel su 13 campioni: ora è a finestra scorrevole, con un test che lo confronta al vecchio risultato entro 0,001. Il pack è sceso da 1049,33 s a 382,49 s. Il resto è la catena `cosmic` di ffmpeg, che è il look voluto.
+
+## Settimo giro, resa visiva (16 dicembre)
+
+Correzioni dopo il confronto a otto fotogrammi contro il riferimento:
+
+- Il primo piano del disco ora è dall'alto come nel riferimento (camera a 3,55 unità, prima 2,10), il disco riempie il fotogramma e due bracci stretti sostituiscono gli anelli larghi. Il jitter degli anelli è passato da 0,045 a 0,16 e la quota di particelle in anello dal 75% al 55%, così i vuoti sono solchi e non bande nere.
+- L'alone del sole non si dipinge più con `soft_disc`: era una piastra opaca color fondo che spegneva stelle e polvere (visibile a 12 s e 33 s). Ora è un pulviscolo caldo di punti, spento nel primo piano del disco.
+- Il buco nero è più stretto: disco da 0,90 a 1,95 raggi dell'ombra (prima 3,0), un solo arco lensato sottile sopra l'ombra al posto di due ellissi spesse.
+- La chiusura è calda come il riferimento: cielo verso il beige, nube larga 2,35 unità con 9mila punti, camera più bassa. L'etichetta «NEW SUN» è stata tolta, resta solo «ANOTHER SUN BEGINS».
+- La collisione è stata anticipata a 32,9 s con camera più larga e i pianeti già in posizione al taglio.
+
+SSIM medio da 0,6835 a 0,6929, minimo da 0,5835 a 0,5957. Il punto peggiore resta 54,2 s: la galassia del riferimento è vista quasi di taglio, la nostra di faccia.
 
 ## La nostra ricreazione
 

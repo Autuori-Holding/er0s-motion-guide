@@ -641,7 +641,7 @@ impl Gpu {
             ],
         });
 
-        let ov_cap = 8_192usize;
+        let ov_cap = 65_536usize;
         let ov = new_chunk(
             &device,
             &overlay,
