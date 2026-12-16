@@ -28,6 +28,10 @@ pub(crate) fn range_for_shot(
 
 pub(crate) fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
+    // `edit` is its own command: a local preview server, not a render.
+    if args.first().map(|s| s.as_str()) == Some("edit") {
+        return crate::editor::command(&args[1..]);
+    }
     let all = films::all();
     let (mut name, mut shot, mut start, mut frames) =
         (None::<String>, None::<u32>, None::<u32>, None::<u32>);
