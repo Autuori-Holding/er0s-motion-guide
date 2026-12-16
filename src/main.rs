@@ -7,13 +7,12 @@ mod eyes;
 mod face;
 mod film;
 mod films;
-#[cfg(feature = "gpu")]
 mod gltf;
+#[cfg(feature = "gpu")]
 mod gpu;
 mod ir;
-#[allow(dead_code)]
-mod media;
 mod math;
+mod media;
 mod mesh;
 mod motion3;
 mod project;
