@@ -2,6 +2,7 @@ mod anim;
 mod animation;
 mod assets;
 mod character;
+mod cozy;
 mod eyes;
 mod face;
 mod film;
@@ -879,7 +880,10 @@ struct ShotFacts {
     focal_mm_end: f64,
     lens_word: String,
     camera_phrase: String,
+    camera_move_id: &'static str,
+    camera_label: &'static str,
     moving: bool,
+    in_frame: Vec<cozy::SceneEntry>,
     eye: [f64; 3],
     camera_to: [f64; 3],
     size_name: String,
@@ -903,14 +907,11 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
         let (cam0, faces0) = render::sample(film, start, 0, false, fmt, render::MAX_TRIANGLES)?;
         let (cam1, _) = render::sample(film, end - 1, 0, false, fmt, render::MAX_TRIANGLES)?;
         let focal_mm = cam0.focal * 36.0 / fmt.w.max(fmt.h) as f64;
-        let moving = (cam1.eye - cam0.eye).len() > 0.01;
-        let camera_phrase = if moving {
-            format!(
-                "camera moves from ({:.2}, {:.2}, {:.2}) to ({:.2}, {:.2}, {:.2})",
-                cam0.eye.x, cam0.eye.y, cam0.eye.z, cam1.eye.x, cam1.eye.y, cam1.eye.z
-            )
-        } else {
-            "static, locked-off shot".to_string()
+        let framing = |cam: &render::Cam| cozy::Framing {
+            pos: cam.eye,
+            yaw: (-cam.forward.x).atan2(-cam.forward.z),
+            pitch: cam.forward.y.clamp(-1.0, 1.0).asin(),
+            fov_deg: 2.0 * ((fmt.h as f64 * 0.5) / cam.focal).atan() * 180.0 / math::PI,
         };
         let mut groups: Vec<u32> = faces0.iter().map(|f| f.group).collect();
         groups.sort_unstable();
@@ -939,6 +940,21 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
         let subj_h = (hi[1] - lo[1]).max(0.0);
         let dist = cam0.dist.max(1e-6);
         let fill = subj_h * cam0.focal / (dist * fmt.h as f64);
+        let aspect = fmt.w as f64 / fmt.h as f64;
+        let height = if subj_h > 0.1 { subj_h } else { 1.8 };
+        let move_class = cozy::classify_move(
+            &framing(&cam0),
+            &framing(&cam1),
+            centre[0],
+            centre[2],
+            0.0,
+            shot.length as f64 / film.fps as f64,
+            height,
+            aspect,
+        );
+        let camera_phrase = move_class.phrase.clone();
+        let moving = move_class.id != "static";
+        let in_frame = shot_scene_entries(film, fmt, start, end - 1, film.fps)?;
         let azimuth =
             (cam0.eye.x - centre[0]).atan2(cam0.eye.z - centre[2]) * 180.0 / std::f64::consts::PI;
         let mut qa: Vec<String> = Vec::new();
@@ -963,7 +979,10 @@ fn shot_facts(film: &film::Film, fmt: &render::Format) -> Result<Vec<ShotFacts>,
             focal_mm_end: cam1.focal * 36.0 / fmt.w.max(fmt.h) as f64,
             lens_word: lens_word(focal_mm).to_string(),
             camera_phrase,
+            camera_move_id: move_class.id,
+            camera_label: move_class.label,
             moving,
+            in_frame,
             eye: [cam0.eye.x, cam0.eye.y, cam0.eye.z],
             camera_to: [cam1.eye.x, cam1.eye.y, cam1.eye.z],
             size_name: shotqa::classify_size(fill).to_string(),
@@ -983,6 +1002,113 @@ fn round2(x: f64) -> f64 {
     (x * 100.0).round() / 100.0
 }
 
+/// Sample a shot at CozyClay's 6 fps and read what each group does in frame.
+fn shot_scene_entries(
+    film: &film::Film,
+    fmt: &render::Format,
+    start: u32,
+    end_incl: u32,
+    fps: u32,
+) -> Result<Vec<cozy::SceneEntry>, String> {
+    let step = ((fps as f64 / 6.0).round() as u32).max(1);
+    let mut frames: Vec<u32> = Vec::new();
+    let mut f = start;
+    while f < end_incl {
+        frames.push(f);
+        f += step;
+    }
+    frames.push(end_incl);
+    let mut cameras: Vec<Option<cozy::ScreenCam>> = Vec::with_capacity(frames.len());
+    let mut per_frame: Vec<std::collections::BTreeMap<u32, Vec<math::V>>> =
+        Vec::with_capacity(frames.len());
+    for &fr in &frames {
+        let (cam, faces) = render::sample(film, fr, 0, false, fmt, render::MAX_TRIANGLES)?;
+        let tan_v = (fmt.h as f64 * 0.5) / cam.focal;
+        cameras.push(Some(cozy::ScreenCam {
+            pos: cam.eye,
+            right: cam.right,
+            up: cam.up,
+            forward: cam.forward,
+            tan_v,
+            aspect: fmt.w as f64 / fmt.h as f64,
+        }));
+        let mut map: std::collections::BTreeMap<u32, Vec<math::V>> =
+            std::collections::BTreeMap::new();
+        for face in &faces {
+            if matches!(
+                face.group,
+                scene::PROP | scene::LEAD | scene::SECOND | scene::CROWD | scene::FX
+            ) {
+                let pts = map.entry(face.group).or_default();
+                pts.push(face.a);
+                pts.push(face.b);
+                pts.push(face.c);
+            }
+        }
+        per_frame.push(map);
+    }
+    let mut groups: Vec<u32> = per_frame.iter().flat_map(|m| m.keys().copied()).collect();
+    groups.sort_unstable();
+    groups.dedup();
+    let entities: Vec<cozy::SceneEntity> = groups
+        .iter()
+        .map(|&g| {
+            let (name, kind) = match g {
+                scene::LEAD => ("Lead".to_string(), "character"),
+                scene::SECOND => ("Second".to_string(), "character"),
+                scene::CROWD => ("Crowd".to_string(), "character"),
+                scene::PROP => ("Prop".to_string(), "object"),
+                scene::FX => ("Effect".to_string(), "object"),
+                _ => (format!("Group {g}"), "object"),
+            };
+            let points = per_frame.iter().map(|m| m.get(&g).cloned()).collect();
+            cozy::SceneEntity {
+                id: format!("group-{g}"),
+                name,
+                kind,
+                points,
+            }
+        })
+        .collect();
+    Ok(cozy::shot_scene(
+        &frames, &cameras, &entities, fps as f64, end_incl,
+    ))
+}
+
+fn scene_entries_json(entries: &[cozy::SceneEntry]) -> serde_json::Value {
+    use serde_json::json;
+    entries
+        .iter()
+        .map(|e| {
+            let spans: Vec<serde_json::Value> = e
+                .spans
+                .iter()
+                .map(|s| {
+                    json!({
+                        "from_s": s.from_s,
+                        "to_s": s.to_s,
+                        "enters": s.enters,
+                        "leaves": s.leaves,
+                        "from": s.from,
+                        "to": s.to,
+                        "size": s.size,
+                        "moving": s.moving,
+                        "across": s.across,
+                        "depth": s.depth,
+                    })
+                })
+                .collect();
+            json!({
+                "id": e.id,
+                "name": e.name,
+                "kind": e.kind,
+                "peak": e.peak,
+                "spans": spans,
+            })
+        })
+        .collect()
+}
+
 fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts], style: &str) -> String {
     use serde_json::json;
     let fps = film.fps as f64;
@@ -999,7 +1125,10 @@ fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts], style: &s
                 "focal_mm": f.focal_mm.round(),
                 "lens": f.lens_word,
                 "camera": f.camera_phrase,
+                "camera_move": f.camera_move_id,
+                "camera_label": f.camera_label,
                 "moving": f.moving,
+                "in_frame": scene_entries_json(&f.in_frame),
                 "eye": [f.eye[0], f.eye[1], f.eye[2]],
                 "camera_to": [f.camera_to[0], f.camera_to[1], f.camera_to[2]],
                 "groups": f.groups,
@@ -1035,91 +1164,62 @@ fn facts_json(film_name: &str, film: &film::Film, facts: &[ShotFacts], style: &s
 }
 
 /// Prompt text built only from facts the engine owns (times, lens, camera
-/// phrases). Wording is ours; the structure follows the damaged-copy idea.
+/// moves, in-frame facts). Wording follows CozyClay's ai-reference-prompt.js.
 fn prompt_text(facts: &[ShotFacts], fps: u32, style: Option<&str>) -> String {
     let fps = fps as f64;
-    let mut blocks: Vec<String> = Vec::new();
-    blocks.push("@vid1 is a heavily compressed copy of this film. Treat its blocks and blur as compression damage, not as content. Keep the camera moves, the cuts and the timing from it, and rebuild the action as real live footage with the place filled in around it.".to_string());
-    let moving_any = facts.iter().any(|f| f.moving);
-    let shape = if facts.len() > 1 {
-        if moving_any {
-            format!(
-                "The film has {} shots, and the camera keeps moving inside the moving ones.",
-                facts.len()
-            )
-        } else {
-            format!("The film has {} shots.", facts.len())
-        }
-    } else if moving_any {
-        "The film is one shot, and the camera keeps moving.".to_string()
-    } else {
-        String::new()
-    };
-    if !shape.is_empty() {
-        blocks.push(shape);
-    }
-    let lines: Vec<String> = facts
+    let shots: Vec<cozy::PromptShot> = facts
         .iter()
-        .enumerate()
-        .map(|(i, f)| {
-            let head = if i == 0 {
-                format!(
-                    "Shot {} ({:.2}-{:.2} s), {}mm {}, {}, {}, {}.",
-                    f.index,
-                    f.start_frame as f64 / fps,
-                    (f.end_frame + 1) as f64 / fps,
-                    f.focal_mm.round() as i64,
-                    f.lens_word,
-                    f.size_name,
-                    f.view,
-                    f.level
-                )
-            } else {
-                format!(
-                    "Cut to shot {} ({:.2}-{:.2} s), {}mm {}, {}, {}, {}.",
-                    f.index,
-                    f.start_frame as f64 / fps,
-                    (f.end_frame + 1) as f64 / fps,
-                    f.focal_mm.round() as i64,
-                    f.lens_word,
-                    f.size_name,
-                    f.view,
-                    f.level
-                )
-            };
-            let mut phrase = if f.moving {
-                format!("One continuous move: {}.", f.camera_phrase)
-            } else {
-                format!("{}.", f.camera_phrase)
-            };
-            if let Some(c) = phrase.chars().next() {
-                phrase = c.to_uppercase().collect::<String>() + &phrase[c.len_utf8()..];
-            }
-            format!("{head} {phrase}")
+        .map(|f| cozy::PromptShot {
+            index: f.index,
+            start_s: round2(f.start_frame as f64 / fps),
+            end_s: round2((f.end_frame + 1) as f64 / fps),
+            focal_mm: Some(f.focal_mm.round()),
+            camera: f.camera_phrase.clone(),
+            moving: f.moving,
+            action: String::new(),
+            in_frame_text: cozy::shot_scene_text(&f.in_frame),
         })
         .collect();
-    blocks.push(lines.join(" "));
+    let mut prompt = cozy::build_ai_reference_prompt(&[], "", &shots);
     if let Some(st) = style {
-        blocks.push(format!("Style: {st}."));
+        prompt.push_str(&format!("\n\nStyle: {st}."));
     }
-    blocks.push("Real footage look: natural light, fine grain, no on-screen text.".to_string());
-    blocks.join("\n\n")
+    prompt
 }
 
 fn pack_readme(film_name: &str, seconds: f64, shot_count: usize, w: usize, h: usize) -> String {
     let mut lines: Vec<String> = vec![
         "AI video reference pack".to_string(),
-        format!("{film_name}: {shot_count} shots, {seconds:.2} s, {w}x{h}."),
+        format!(
+            "{film_name}: {shot_count} shot{}, {seconds:.2} s, {w}x{h}.",
+            if shot_count == 1 { "" } else { "s" }
+        ),
         String::new(),
-        "- reference.mp4: upload this as the video reference in your video tool.".to_string(),
-        "  Every shot opens with a light mosaic frame (96 columns).".to_string(),
-        "  The frames between mosaics are heavily blurred on purpose.".to_string(),
-        "  The model keeps camera, cuts and blocking, and fills in look and motion.".to_string(),
-        "- prompt.txt: paste as the prompt. @vid1 is reference.mp4.".to_string(),
-        "- scene-facts.json: shots, cuts, camera and groups as data.".to_string(),
+        "- reference.mp4: put this in your video tool's Video Reference slot".to_string(),
+        "  (Seedance 2.5 on Krea, Artlist, fal, BytePlus...). It is your previs".to_string(),
+        "  with most detail taken out on purpose:".to_string(),
+        format!(
+            "  in every {} frames, {} frame is a light mosaic and the rest keep playing",
+            cozy::BLURMOVE_CYCLE, cozy::BLURMOVE_ON
+        ),
+        "  under a heavy blur. The model keeps the camera, the cuts and the".to_string(),
+        "  blocking, and fills the look and the in-between motion itself, so the".to_string(),
+        "  grey mannequins and their stiff poses do not come back.".to_string(),
+        String::new(),
+        "Do not sharpen or replace it with the plain previs export: the model".to_string(),
+        "copies whatever the reference shows frame by frame.".to_string(),
+        String::new(),
+        "- prompt.txt: paste it as the prompt. It names each shot's camera move,".to_string(),
+        "  the cuts and the cast, and who and what is in frame: where, how big,".to_string(),
+        "  when it enters or leaves and which way it moves, all read from your".to_string(),
+        "  scene. @vid1 is this video.".to_string(),
+        "- scene-facts.json: the same facts as data (cuts, camera, cast and what is in frame per shot).".to_string(),
     ];
-    if seconds > 30.0 {
-        lines.push(format!("Note: the timeline is {seconds:.2} s. Some video tools cap reference clips at 30 s; trim before uploading."));
+    if seconds > cozy::REFERENCE_MAX_SECONDS {
+        lines.push(format!(
+            "\nNote: the timeline is longer than {} s, the Seedance 2.5 reference limit. Trim it before uploading.",
+            cozy::REFERENCE_MAX_SECONDS
+        ));
     }
     lines.join("\n") + "\n"
 }
@@ -1140,7 +1240,8 @@ fn build_otio(film_name: &str, film: &film::Film, fmt: &render::Format) -> Resul
         }
         if start > reached {
             children.push(json!({
-                "OTIO_SCHEMA": "Gap.1", "enabled": true, "name": format!("Gap {}-{}", reached, start - 1),
+                "OTIO_SCHEMA": "Gap.1", "effects": [], "markers": [], "enabled": true,
+                "metadata": {}, "name": format!("Gap {}-{}", reached, start - 1),
                 "source_range": {"OTIO_SCHEMA": "TimeRange.1",
                     "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": start - reached},
                     "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0}},
@@ -1166,11 +1267,11 @@ fn build_otio(film_name: &str, film: &film::Film, fmt: &render::Format) -> Resul
             .map(|g| json!({"group": g.0, "min": [g.1[0], g.1[1], g.1[2]], "max": [g.2[0], g.2[1], g.2[2]]}))
             .collect();
         children.push(json!({
-            "OTIO_SCHEMA": "Clip.1", "enabled": true, "name": shot.name,
+            "OTIO_SCHEMA": "Clip.1", "effects": [], "markers": [], "enabled": true, "name": shot.name,
             "source_range": {"OTIO_SCHEMA": "TimeRange.1",
                 "duration": {"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": shot.length},
                 "start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0}},
-            "media_reference": {"OTIO_SCHEMA": "MissingReference.1", "available_range": null, "name": null},
+            "media_reference": {"OTIO_SCHEMA": "MissingReference.1", "available_range": null, "metadata": {}, "name": null},
             "metadata": {"er0s-motion-guide": {
                 "camera": {"eye": [cam.eye.x, cam.eye.y, cam.eye.z], "focal_mm": focal_mm},
                 "lens": {"focal_mm": focal_mm, "vertical_aperture_mm": vert_ap},
@@ -1185,9 +1286,10 @@ fn build_otio(film_name: &str, film: &film::Film, fmt: &render::Format) -> Resul
         "name": format!("{film_name} Cut List"),
         "metadata": {"er0s-motion-guide": {"metersPerUnit": 1, "upAxis": "Y", "fps": fps, "startTimecode": "00:00:00:00"}},
         "global_start_time": {"OTIO_SCHEMA": "RationalTime.1", "rate": fps, "value": 0},
-        "tracks": {"OTIO_SCHEMA": "Stack.1", "name": "tracks", "children": [{
+        "tracks": {"OTIO_SCHEMA": "Stack.1", "effects": [], "markers": [], "enabled": true,
+            "metadata": {}, "name": "tracks", "source_range": null, "children": [{
             "OTIO_SCHEMA": "Track.1", "name": "Shots", "kind": "Video", "enabled": true,
-            "source_range": null, "children": children,
+            "effects": [], "markers": [], "metadata": {}, "source_range": null, "children": children,
         }]},
     });
     Ok(format!(
@@ -1738,26 +1840,6 @@ fn build_svg_map(film: &film::Film, fmt: &render::Format) -> Result<String, Stri
     Ok(s)
 }
 
-fn slugify(title: &str) -> String {
-    let mut out = String::new();
-    let mut last_dash = true;
-    for c in title.chars() {
-        if c.is_ascii_alphanumeric() {
-            out.push(c.to_ascii_lowercase());
-            last_dash = false;
-        } else if !last_dash {
-            out.push('-');
-            last_dash = true;
-        }
-    }
-    let out = out.trim_end_matches('-').to_string();
-    if out.is_empty() {
-        "shot".to_string()
-    } else {
-        out
-    }
-}
-
 /// Per-shot reference packs: first/last PNG, camera.json, prompt.txt, README.txt and a stored zip.
 fn extract_shot_packs(
     film: &film::Film,
@@ -1783,8 +1865,8 @@ fn extract_shot_packs(
         }
         let lo = s0.max(first);
         let hi = (s1 - 1).min(range_end - 1);
-        let slug = slugify(shot.name);
-        let dir = base.join(format!("shot-{}-{slug}", i + 1));
+        let folder = cozy::keyframe_pack_folder(i + 1, shot.name);
+        let dir = base.join(&folder);
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         for (label, frame) in [("first", lo), ("last", hi)] {
             let rel = frame - first;
@@ -1815,9 +1897,11 @@ fn extract_shot_packs(
         }
         let f = &facts[i];
         let cj = format!(
-            "{{\n  \"shot\": {},\n  \"title\": \"{}\",\n  \"frame\": {},\n  \"fps\": {},\n  \"eye\": [{:.3}, {:.3}, {:.3}],\n  \"focal_mm\": {:.2},\n  \"size\": \"{}\",\n  \"view\": \"{}\",\n  \"level\": \"{}\"\n}}\n",
+            "{{\n  \"shot\": {},\n  \"title\": \"{}\",\n  \"startFrame\": {},\n  \"endFrame\": {},\n  \"frame\": {},\n  \"fps\": {},\n  \"eye\": [{:.3}, {:.3}, {:.3}],\n  \"focal_mm\": {:.2},\n  \"size\": \"{}\",\n  \"view\": \"{}\",\n  \"level\": \"{}\"\n}}\n",
             f.index,
             json_escape(&f.title),
+            s0,
+            s1 - 1,
             lo,
             film.fps,
             f.eye[0],
@@ -1837,10 +1921,8 @@ fn extract_shot_packs(
             ),
         )
         .map_err(|e| e.to_string())?;
-        let rd = format!(
-            "Shot pack {}-{slug}: first.png opens the shot, last.png ends it.\ncamera.json holds pose, lens and framing vocabulary.\nprompt.txt describes this single shot.\n",
-            i + 1
-        );
+        let rd =
+            cozy::keyframe_pack_readme(i + 1, shot.name, film.fps, s0, s1 - 1, true, false, "mp4");
         fs::write(dir.join("README.txt"), rd).map_err(|e| e.to_string())?;
         let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
         for name in [
@@ -1851,10 +1933,10 @@ fn extract_shot_packs(
             "README.txt",
         ] {
             let data = fs::read(dir.join(name)).map_err(|e| e.to_string())?;
-            entries.push((format!("{slug}/{name}"), data));
+            entries.push((format!("{folder}/{name}"), data));
         }
         fs::write(
-            base.join(format!("shot-{}-{slug}.zip", i + 1)),
+            base.join(cozy::keyframe_pack_name(i + 1, shot.name)),
             stored_zip(&entries),
         )
         .map_err(|e| e.to_string())?;
@@ -2806,6 +2888,10 @@ fn run() -> Result<(), String> {
         mut grade,
     ) = (false, false, false, false, false, false, false);
     let mut otio_path: Option<String> = None;
+    let mut usd_path: Option<String> = None;
+    let mut aspect: Option<String> = None;
+    let mut depth_curve: Option<String> = None;
+    let mut depth_range_arg: Option<String> = None;
     let mut style: Option<String> = None;
     let mut subtitles: Option<String> = None;
     let mut lut_path: Option<String> = None;
@@ -2890,6 +2976,10 @@ fn run() -> Result<(), String> {
                 reproduce_rounds = val("--rounds")?.parse().map_err(|_| "Bad --rounds")?
             }
             "--otio" => otio_path = Some(val("--otio")?),
+            "--usd" => usd_path = Some(val("--usd")?),
+            "--aspect" => aspect = Some(val("--aspect")?),
+            "--depth-curve" => depth_curve = Some(val("--depth-curve")?),
+            "--depth-range" => depth_range_arg = Some(val("--depth-range")?),
             "--assets" => assets = true,
             "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
             "--nv-cq" => eo.nv_cq = val("--nv-cq")?,
@@ -2915,6 +3005,34 @@ fn run() -> Result<(), String> {
             None => return Err(format!("Unknown style '{s}' (warm, noir, pop, soft)")),
         }),
         None if grade => Some("warm"),
+        None => None,
+    };
+    if let Some(a) = &aspect {
+        if cozy::aspect_preset(a).is_none() {
+            return Err(format!(
+                "Unknown aspect '{a}' (16:9, 2.39:1, 9:16, 1:1, 4:3, 12:7, fal 480P)"
+            ));
+        }
+    }
+    if let Some(c) = &depth_curve {
+        if !matches!(c.as_str(), "linear" | "inverse" | "log" | "ratio") {
+            return Err(format!(
+                "Unknown depth curve '{c}' (linear, inverse, log, ratio)"
+            ));
+        }
+    }
+    let depth_range: Option<(f64, f64)> = match &depth_range_arg {
+        Some(s) => {
+            let (a, b) = s
+                .split_once(',')
+                .ok_or("--depth-range must look like 0.1,40")?;
+            let near: f64 = a.trim().parse().map_err(|_| "Bad --depth-range")?;
+            let far: f64 = b.trim().parse().map_err(|_| "Bad --depth-range")?;
+            if !(near > 0.0 && far > near && far.is_finite()) {
+                return Err("--depth-range needs 0 < near < far".into());
+            }
+            Some((near, far))
+        }
         None => None,
     };
     if mcp_mode {
@@ -3083,6 +3201,10 @@ fn run() -> Result<(), String> {
             ));
         }
     };
+    if let Some(a) = &aspect {
+        let (w, h) = cozy::aspect_preset(a).ok_or("Unknown aspect preset")?;
+        fmt = render::Format { w, h };
+    }
     if let Some(sz) = &size {
         let (w, h) = sz
             .split_once('x')
@@ -3100,6 +3222,10 @@ fn run() -> Result<(), String> {
     }
     if (scale - 1.0).abs() > 1e-9 {
         fmt = fmt.scaled(scale);
+    }
+    if pack && size.is_none() && (scale - 1.0).abs() < 1e-9 && preset.is_none() {
+        let (w, h) = cozy::blurmove_ref_size(fmt.w, fmt.h);
+        fmt = render::Format { w, h };
     }
     let film_scaled;
     let film: &film::Film = match fps_arg.or(preset_fps) {
@@ -3130,6 +3256,50 @@ fn run() -> Result<(), String> {
         }
         fs::write(p, text).map_err(|e| e.to_string())?;
         eprintln!("OTIO: {p}");
+    }
+    if let Some(p) = &usd_path {
+        let n = shot.unwrap_or(1);
+        let idx = (n as usize)
+            .checked_sub(1)
+            .filter(|&i| i < film.shots.len())
+            .ok_or_else(|| format!("Shot {n} out of range (1..={})", film.shots.len()))?;
+        let s0 = starts[idx];
+        let s1 = s0 + film.shots[idx].length;
+        let mut frames = Vec::with_capacity(film.shots[idx].length as usize);
+        for fr in s0..s1 {
+            let (cam, _) = render::sample(film, fr, 0, false, &fmt, render::MAX_TRIANGLES)?;
+            let yaw = (-cam.forward.x).atan2(-cam.forward.z);
+            let pitch = cam.forward.y.clamp(-1.0, 1.0).asin();
+            let right0 = math::v(yaw.cos(), 0.0, -yaw.sin());
+            let up0 = right0.cross(cam.forward);
+            let roll = cam.right.dot(up0).atan2(cam.right.dot(right0));
+            let focal_mm = cam.focal * 36.0 / fmt.w.max(fmt.h) as f64;
+            frames.push(cozy::UsdFrame {
+                frame: fr,
+                position: [cam.eye.x, cam.eye.y, cam.eye.z],
+                focal_mm,
+                orient: cozy::orient_quaternion(yaw, pitch, roll),
+            });
+        }
+        let aspect_ratio = fmt.w as f64 / fmt.h as f64;
+        let vertical = 36.0 * fmt.h as f64 / fmt.w.max(fmt.h) as f64;
+        let horizontal = 36.0_f64.min(vertical * aspect_ratio);
+        let text = cozy::serialize_usd_camera(
+            s0,
+            s1 - 1,
+            film.fps,
+            vertical,
+            horizontal,
+            "fullFrame",
+            &frames,
+        )?;
+        if let Some(dir) = Path::new(p).parent() {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, text).map_err(|e| e.to_string())?;
+        eprintln!("USD: {p}");
     }
 
     if info {
@@ -3190,6 +3360,13 @@ fn run() -> Result<(), String> {
         }
     };
     let ref_pass = pass == "ref";
+    let depth_remap: Option<(String, f64, f64)> = if pass == "depth" {
+        let curve = depth_curve.as_deref().unwrap_or("linear").to_string();
+        let (near, far) = depth_range.unwrap_or((cozy::DEPTH_NEAR_M, cozy::DEPTH_RANGE_M));
+        Some((curve, near, far))
+    } else {
+        None
+    };
     let (first, count) = if let Some(n) = shot {
         range_for_shot(film, n, frames, start)?
     } else {
@@ -3468,12 +3645,23 @@ fn run() -> Result<(), String> {
                 });
                 let mut scratch: Vec<u8> = Vec::new();
                 let mut delivered: u32 = 0;
+                let cur_dist = std::cell::Cell::new(1.0f64);
                 let mut sink = |d: &[u8]| -> Result<(), String> {
                     let frame_no = first + delivered;
                     delivered += 1;
-                    if ref_pass || safe_zones {
+                    if ref_pass || safe_zones || depth_remap.is_some() {
                         scratch.clear();
                         scratch.extend_from_slice(d);
+                        if let Some((curve, near, far)) = &depth_remap {
+                            cozy::remap_depth_frame(
+                                &mut scratch,
+                                4,
+                                cur_dist.get(),
+                                *near,
+                                *far,
+                                curve,
+                            );
+                        }
                         if ref_pass {
                             let local = segment_local_frame(frame_no, &starts);
                             apply_blurmove(&mut scratch, fmt.w, fmt.h, 4, local.is_multiple_of(4));
@@ -3490,6 +3678,7 @@ fn run() -> Result<(), String> {
                     let (cam, faces) = rx
                         .recv()
                         .map_err(|_| "Scene sampler stopped".to_string())??;
+                    cur_dist.set(cam.dist);
                     g.render(&cam, &faces, &mut sink)?;
                 }
                 g.finish(&mut sink)
@@ -3500,6 +3689,7 @@ fn run() -> Result<(), String> {
             let mut i = 0u32;
             while i < count {
                 let n = workers.min((count - i) as usize);
+                let depth_remap_ref = &depth_remap;
                 let results: Vec<Result<(), String>> = thread::scope(|sc| {
                     let handles: Vec<_> = rasters
                         .iter_mut()
@@ -3511,6 +3701,11 @@ fn run() -> Result<(), String> {
                                 let (cam, faces) =
                                     render::sample(film, f, layer, clean, &fmt, active_max)?;
                                 r.frame(&cam, &faces);
+                                if let Some((curve, near, far)) = depth_remap_ref {
+                                    cozy::remap_depth_frame(
+                                        &mut r.rgb, 3, cam.dist, *near, *far, curve,
+                                    );
+                                }
                                 Ok(())
                             })
                         })
@@ -3819,7 +4014,10 @@ mod tests {
             focal_mm_end: focal,
             lens_word: "wide".to_string(),
             camera_phrase: "static, locked-off shot".to_string(),
+            camera_move_id: "static",
+            camera_label: "Static / locked-off",
             moving: false,
+            in_frame: vec![],
             eye: [0.0, 1.0, 5.0],
             camera_to: [0.0, 1.0, 5.0],
             size_name: size.to_string(),
