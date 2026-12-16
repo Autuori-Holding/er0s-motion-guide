@@ -964,6 +964,7 @@ impl Gpu {
     }
 
     /// Configure the internal post pass. Zero disables both effects.
+    #[allow(clippy::too_many_arguments)]
     pub fn set_post(
         &mut self,
         bloom: f64,
@@ -972,10 +973,16 @@ impl Gpu {
         fog: f64,
         fog_color: [f64; 3],
         fog_power: f64,
+        shafts: f64,
+        film_grade: f64,
     ) {
         let _ = (fog_color, fog_power);
-        let mut data = Vec::with_capacity(16);
+        let mut data = Vec::with_capacity(32);
         for x in [threshold, bloom, radius, fog] {
+            data.extend_from_slice(&(x as f32).to_ne_bytes());
+        }
+        // p1: shaft strength, sun screen position (x, y), filmic grade.
+        for x in [shafts, 0.70, 0.16, film_grade] {
             data.extend_from_slice(&(x as f32).to_ne_bytes());
         }
         self.queue.write_buffer(&self.u_post, 0, &data);

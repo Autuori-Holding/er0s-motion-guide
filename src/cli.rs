@@ -26,11 +26,35 @@ pub(crate) fn range_for_shot(
     Ok((first, count))
 }
 
+/// File/film-safe name from a project title.
+pub(crate) fn slug_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut last_us = false;
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            out.push(c.to_ascii_lowercase());
+            last_us = false;
+        } else if !last_us && !out.is_empty() {
+            out.push('_');
+            last_us = true;
+        }
+    }
+    let out = out.trim_matches('_').to_string();
+    if out.is_empty() {
+        "project".to_string()
+    } else {
+        out
+    }
+}
+
 pub(crate) fn run() -> Result<(), String> {
     let args: Vec<String> = env::args().skip(1).collect();
     // `edit` is its own command: a local preview server, not a render.
     if args.first().map(|s| s.as_str()) == Some("edit") {
         return crate::editor::command(&args[1..]);
+    }
+    if args.first().map(|s| s.as_str()) == Some("bonedry") {
+        return crate::bonedry::command(&args[1..]);
     }
     let all = films::all();
     let (mut name, mut shot, mut start, mut frames) =
@@ -63,10 +87,17 @@ pub(crate) fn run() -> Result<(), String> {
     ) = (false, false, false, false, false, false, false);
     let mut otio_path: Option<String> = None;
     let mut style: Option<String> = None;
+    let mut edit_path: Option<String> = None;
+    let mut direct_brief: Option<String> = None;
+    let mut project_path: Option<String> = None;
+    let mut project_out: Option<String> = None;
+    let mut voices_flag = false;
     let mut bloom: f64 = 0.0;
     let mut bloom_threshold: f64 = 0.68;
     let mut bloom_radius: f64 = 2.5;
     let mut fog: f64 = 0.0;
+    let mut godrays: Option<f64> = None;
+    let mut flat = false;
     let mut subtitles: Option<String> = None;
     let mut lut_path: Option<String> = None;
     let mut reproduce_path: Option<String> = None;
@@ -140,6 +171,14 @@ pub(crate) fn run() -> Result<(), String> {
                     return Err("--fog must be from 0 to 1".into());
                 }
             }
+            "--godrays" => {
+                let g: f64 = val("--godrays")?.parse().map_err(|_| "Bad --godrays")?;
+                if !(0.0..=3.0).contains(&g) {
+                    return Err("--godrays must be from 0 to 3".into());
+                }
+                godrays = Some(g);
+            }
+            "--flat" => flat = true,
             "--subtitles" => subtitles = Some(val("--subtitles")?),
             "--lut" => lut_path = Some(val("--lut")?),
             "--shadow-res" => shadow_res = val("--shadow-res")?,
@@ -199,6 +238,11 @@ pub(crate) fn run() -> Result<(), String> {
                 reproduce_rounds = val("--rounds")?.parse().map_err(|_| "Bad --rounds")?
             }
             "--otio" => otio_path = Some(val("--otio")?),
+            "--edit" => edit_path = Some(val("--edit")?),
+            "--direct" => direct_brief = Some(val("--direct")?),
+            "--project" => project_path = Some(val("--project")?),
+            "--project-out" => project_out = Some(val("--project-out")?),
+            "--voices" => voices_flag = true,
             "--assets" => assets = true,
             "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
             "--nv-cq" => eo.nv_cq = val("--nv-cq")?,
@@ -366,6 +410,59 @@ pub(crate) fn run() -> Result<(), String> {
         }
         return Ok(());
     }
+    if direct_brief.is_some() && project_path.is_some() {
+        return Err("--direct and --project are alternatives; give only one".into());
+    }
+    let project_doc: Option<crate::project::ProjectDocument> = if let Some(brief) = &direct_brief {
+        let text = if Path::new(brief).is_file() {
+            fs::read_to_string(brief).map_err(|e| format!("brief {brief}: {e}"))?
+        } else {
+            brief.clone()
+        };
+        let doc = crate::director::parse_brief(&text)?;
+        if name.is_none() {
+            name = Some(slug_title(&doc.title));
+        }
+        Some(doc)
+    } else if let Some(path) = &project_path {
+        let text = fs::read_to_string(path).map_err(|e| format!("project {path}: {e}"))?;
+        let doc = crate::project::ProjectDocument::from_json(&text)?;
+        if name.is_none() {
+            name = Some(slug_title(&doc.title));
+        }
+        Some(doc)
+    } else {
+        None
+    };
+    if let Some(p) = &project_out {
+        let doc = project_doc
+            .as_ref()
+            .ok_or("--project-out needs --direct or --project")?;
+        if let Some(dir) = Path::new(p).parent() {
+            if !dir.as_os_str().is_empty() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+        }
+        fs::write(p, doc.to_json()).map_err(|e| e.to_string())?;
+        eprintln!("Project: {p}");
+        if out.is_none() && !info && !describe && !prompt_only {
+            return Ok(());
+        }
+    }
+    let edit_list: Option<crate::edit::EditList> = if let Some(path) = &edit_path {
+        let text = fs::read_to_string(path).map_err(|e| format!("edit {path}: {e}"))?;
+        let edit = crate::edit::EditList::from_json(&text)?;
+        match &name {
+            None => name = Some(edit.film.clone()),
+            Some(n) if n != &edit.film && !edit.film.is_empty() => {
+                return Err(format!("edit is for film '{}', not '{n}'", edit.film));
+            }
+            _ => {}
+        }
+        Some(edit)
+    } else {
+        None
+    };
     if list || name.is_none() {
         for (n, _) in &all {
             println!("{n}");
@@ -415,12 +512,25 @@ pub(crate) fn run() -> Result<(), String> {
         }
         return Ok(());
     }
-    let base_film = &all
-        .iter()
-        .find(|(n, _)| *n == name)
-        .ok_or(format!("Unknown film '{name}'. Use --list"))?
-        .1;
-    base_film.validate()?;
+    let project_built: Option<film::Film> = match &project_doc {
+        Some(doc) => Some(crate::project_film::film_for(doc)?),
+        None => None,
+    };
+    let original_film: &film::Film = match &project_built {
+        Some(f) => f,
+        None => {
+            &all.iter()
+                .find(|(n, _)| *n == name)
+                .ok_or(format!("Unknown film '{name}'. Use --list"))?
+                .1
+        }
+    };
+    original_film.validate()?;
+    let edited_film: Option<film::Film> = match &edit_list {
+        Some(edit) => Some(edit.apply(original_film)?),
+        None => None,
+    };
+    let base_film: &film::Film = edited_film.as_ref().unwrap_or(original_film);
 
     // Output format: presets set size and frame rate; --size, --scale and --fps refine them.
     let (mut fmt, preset_fps) = match preset.as_deref() {
@@ -569,6 +679,42 @@ pub(crate) fn run() -> Result<(), String> {
     if !have("ffmpeg") {
         return Err("ffmpeg not found on PATH (needs libx264)".into());
     }
+    let voice_doc: Option<crate::project::ProjectDocument> = if let Some(doc) = &project_doc {
+        Some(doc.clone())
+    } else if voices_flag && name == "cafe-sketch" {
+        Some(crate::project::ProjectDocument::cafe_sketch())
+    } else if voices_flag {
+        return Err("--voices needs --direct, --project or the cafe-sketch film".into());
+    } else {
+        None
+    };
+    // A project render with synthesized voices burns matching subtitles unless
+    // the user supplied their own SRT. Edit lists burn their subtitle track too.
+    if subtitles.is_none() {
+        let auto_srt: Option<String> = if let Some(edit) = &edit_list {
+            if !edit.subtitles.is_empty() {
+                Some(edit.to_srt())
+            } else {
+                None
+            }
+        } else if voices_flag {
+            voice_doc
+                .as_ref()
+                .filter(|d| !d.audio.lines.is_empty())
+                .map(crate::voice::project_srt)
+        } else {
+            None
+        };
+        if let Some(srt) = auto_srt {
+            let p = edit::cached_file("subs", &name, "srt", &srt);
+            if let Some(dir) = Path::new(&p).parent() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            fs::write(&p, srt).map_err(|e| e.to_string())?;
+            eprintln!("Subtitles: {p}");
+            subtitles = Some(p);
+        }
+    }
     let (codec, pre, mut post) = encoder_plan(&eo)?;
     let mut vf_parts: Vec<String> = Vec::new();
     if let Some(s) = active_style {
@@ -701,6 +847,19 @@ pub(crate) fn run() -> Result<(), String> {
         },
         r => return Err(format!("Unknown renderer '{r}' (auto, gpu, cpu)")),
     };
+    let shaft_auto = if bloom > 0.001 {
+        (0.28 + 0.14 * bloom).min(0.65)
+    } else if fog > 0.001 {
+        0.18
+    } else {
+        0.16
+    };
+    let shafts = if flat {
+        0.0
+    } else {
+        godrays.unwrap_or(shaft_auto)
+    };
+    let film_grade = if flat { 0.0 } else { 1.0 };
     #[cfg(feature = "gpu")]
     if let Backend::Gpu(g) = &mut backend {
         g.set_post(
@@ -710,10 +869,19 @@ pub(crate) fn run() -> Result<(), String> {
             fog,
             [0.020, 0.032, 0.060],
             2.0,
+            shafts,
+            film_grade,
         );
     }
     #[cfg(not(feature = "gpu"))]
-    let _ = (bloom, bloom_threshold, bloom_radius, fog);
+    let _ = (
+        bloom,
+        bloom_threshold,
+        bloom_radius,
+        fog,
+        shafts,
+        film_grade,
+    );
     let asset_budget = match &backend {
         Backend::Cpu(_) => vram_gb.map(|g| render::Budget::resolve(Some(g), None)),
         #[cfg(feature = "gpu")]
@@ -789,7 +957,65 @@ pub(crate) fn run() -> Result<(), String> {
     } else {
         None
     };
-    let effective_audio = audio.clone().or(score_path);
+    let total_s = film.total() as f64 / film.fps.max(1) as f64;
+    let voices_path: Option<String> = if let Some(doc) = &voice_doc {
+        if voices_flag {
+            let p = edit::cached_file(
+                "voices",
+                &name,
+                "wav",
+                &format!("{}\n{total_s:.3}", doc.to_json()),
+            );
+            if let Some(dir) = Path::new(&p).parent() {
+                fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            }
+            fs::write(&p, crate::voice::project_wav_bytes(doc, total_s))
+                .map_err(|e| e.to_string())?;
+            eprintln!("Voices: {p}");
+            Some(p)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let edit_audio_path: Option<String> = match &edit_list {
+        Some(edit) if !edit.audio.is_empty() => {
+            let p = edit::cached_file("audio", &name, "wav", &edit.to_json());
+            edit::mix_audio_tracks(&edit.audio, total_s, Path::new(&p))?;
+            eprintln!("Audio tracks: {p}");
+            Some(p)
+        }
+        _ => None,
+    };
+    let mut audio_inputs: Vec<String> = Vec::new();
+    for src in [
+        audio.clone(),
+        score_path.clone(),
+        voices_path.clone(),
+        edit_audio_path.clone(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if !audio_inputs.contains(&src) {
+            audio_inputs.push(src);
+        }
+    }
+    let effective_audio = if audio_inputs.is_empty() {
+        None
+    } else if audio_inputs.len() == 1 {
+        Some(audio_inputs[0].clone())
+    } else {
+        let p = edit::cached_file(
+            "audio",
+            &name,
+            "wav",
+            &format!("{}\n{total_s:.3}", audio_inputs.join("|")),
+        );
+        edit::mix_files(&audio_inputs, total_s, Path::new(&p))?;
+        Some(p)
+    };
     let t0 = std::time::Instant::now();
     // GPU frames come back as RGBA and go to ffmpeg untouched; the CPU rasteriser writes RGB24.
     let in_fmt = if kind == "gpu" { "rgba" } else { "rgb24" };
@@ -817,8 +1043,9 @@ pub(crate) fn run() -> Result<(), String> {
             "1:a:0",
             "-c:a",
             "aac",
+            // 128k: native AAC can spin forever at 192k on short mono voice tracks.
             "-b:a",
-            "192k",
+            "128k",
             "-af",
             "apad",
             "-shortest",

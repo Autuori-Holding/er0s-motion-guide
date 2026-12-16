@@ -20,7 +20,10 @@ mod skeleton;
 
 mod archive;
 mod backend;
+mod bonedry;
 mod cli;
+mod director;
+mod edit;
 mod editor;
 mod encoder;
 mod filters;
@@ -30,11 +33,13 @@ mod lipsync;
 mod mcp;
 mod packs;
 mod postfx;
+mod project_film;
 mod reproduce;
 mod scaffold;
 mod sculta;
 mod shots;
 mod util;
+mod voice;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 
@@ -122,16 +127,8 @@ mod tests {
         let film = film::Film {
             fps: 24,
             shots: vec![
-                film::Shot {
-                    name: "a",
-                    length: 48,
-                    stage: nop_stage,
-                },
-                film::Shot {
-                    name: "b",
-                    length: 48,
-                    stage: nop_stage,
-                },
+                film::Shot::new("a", 48, nop_stage),
+                film::Shot::new("b", 48, nop_stage),
             ],
         };
         assert_eq!(range_for_shot(&film, 2, Some(12), None), Ok((48, 12)));

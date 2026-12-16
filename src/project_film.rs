@@ -1,0 +1,671 @@
+//! Generic film stage for a `ProjectDocument` (Project IR v2): one stage
+//! function reads the installed document and renders whichever shot beat it
+//! is given, so a directed or hand-written project needs no Rust code.
+//!
+//! Characters, clip actions, camera labels and lenses come from the document.
+//! Dialogue drives the mouth through the synthesized voice (`crate::voice`),
+//! so different speakers move different mouths on the same timeline.
+#![allow(dead_code)]
+
+use crate::animation::{Clip, Pose, sample};
+use crate::character::{CharacterSpec, Species, draw as draw_character};
+use crate::face::Expression;
+use crate::film::{Beat, Film, Shot};
+use crate::lipsync::Mouth;
+use crate::math::*;
+use crate::project::{ProjectDocument, ShotDefinition};
+use crate::scene::*;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+const TABLE_TOP: f64 = 0.72;
+
+struct ProjectState {
+    doc: ProjectDocument,
+    mouths: Mutex<HashMap<String, Vec<Mouth>>>,
+}
+
+static CURRENT: OnceLock<RwLock<Option<Arc<ProjectState>>>> = OnceLock::new();
+static FPS_HINT: Mutex<u32> = Mutex::new(30);
+
+fn current() -> Option<Arc<ProjectState>> {
+    CURRENT
+        .get_or_init(|| RwLock::new(None))
+        .read()
+        .unwrap()
+        .clone()
+}
+
+fn spec_for(preset: &str) -> CharacterSpec {
+    match preset.to_ascii_lowercase().as_str() {
+        "marco" => CharacterSpec::marco(),
+        "luca" => CharacterSpec::luca(),
+        "sofia" | "donna" | "woman" => CharacterSpec::sofia(),
+        "nino" | "bambino" | "child" => CharacterSpec::nino(),
+        "micio" | "gatto" | "cat" => CharacterSpec::micio(),
+        other => {
+            // Unknown presets become a deterministic human variant by name hash.
+            let h = crate::edit::fnv(other);
+            let shirts = [0x2e6fc7, 0xd9a03d, 0xc74b6e, 0x3f8a4d, 0x8a5a9e];
+            let mut c = CharacterSpec::actor_with_shirt(shirts[(h % shirts.len() as u64) as usize]);
+            c.name = preset.to_string();
+            c
+        }
+    }
+}
+
+/// Map an action clip id from the document to a library clip and whether the
+/// clip uses the seated pose.
+pub fn clip_for(id: &str) -> (Clip, bool) {
+    match id.to_ascii_lowercase().as_str() {
+        "walk" | "cammina" | "run" | "corre" => (Clip::Walk, false),
+        "carry" | "porta" => (Clip::Carry, false),
+        "wave" | "saluta" => (Clip::Wave, false),
+        "talk" | "parla" | "says" => (Clip::Talk, false),
+        "point" | "indica" => (Clip::Point, false),
+        "sit_talk" | "siede" => (Clip::SitTalk, true),
+        "reach" | "prende" => (Clip::Reach, true),
+        "drink" | "beve" => (Clip::Drink, true),
+        "angry_point" | "angry" | "arrabbiato" => (Clip::AngryPoint, true),
+        "laugh" | "ride" => (Clip::Laugh, true),
+        _ => (Clip::Idle, false),
+    }
+}
+
+fn expression_for(clip: &str) -> Expression {
+    match clip {
+        "laugh" => Expression::Happy,
+        "angry_point" => Expression::Angry,
+        "drink" => Expression::Innocent,
+        "wave" => Expression::Happy,
+        _ => Expression::Neutral,
+    }
+}
+
+/// Where each character stands or sits around the cafe table.
+fn seat(index: usize, species: Species) -> (V, f64, bool) {
+    if species == Species::Cat {
+        return (v(0.38, TABLE_TOP, 0.14), 0.25, false);
+    }
+    match index {
+        0 => (v(-1.08, 0.0, 0.25), PI / 2.0, true),
+        1 => (v(1.08, 0.0, 0.25), -PI / 2.0, true),
+        2 => (v(0.0, 0.0, -0.72), 0.0, false),
+        3 => (v(0.0, 0.0, 1.42), PI, false),
+        4 => (v(-2.0, 0.0, -0.4), 0.75, false),
+        _ => (v(-2.4 + 0.9 * index as f64, 0.0, 1.5), PI, false),
+    }
+}
+
+fn shoot_shot(doc: &ProjectDocument, abs_s: f64) -> Option<&ShotDefinition> {
+    doc.shots
+        .iter()
+        .find(|s| abs_s >= s.start_s && abs_s < s.end_s)
+        .or_else(|| doc.shots.last())
+}
+
+fn active_clip<'a>(
+    doc: &'a ProjectDocument,
+    shot: Option<&'a ShotDefinition>,
+    who: &str,
+    abs_s: f64,
+) -> &'a str {
+    let mut best: Option<(&str, f64)> = None;
+    if let Some(sh) = shot {
+        for a in &sh.actions {
+            if a.character == who
+                && abs_s >= a.start_s - 0.001
+                && abs_s < a.end_s
+                && best.is_none_or(|(_, s)| a.start_s >= s)
+            {
+                best = Some((a.clip.as_str(), a.start_s));
+            }
+        }
+    }
+    // Fall back on any action for this character in the whole project.
+    if best.is_none() {
+        for sh in &doc.shots {
+            for a in &sh.actions {
+                if a.character == who
+                    && abs_s >= a.start_s
+                    && abs_s < a.end_s
+                    && best.is_none_or(|(_, s)| a.start_s >= s)
+                {
+                    best = Some((a.clip.as_str(), a.start_s));
+                }
+            }
+        }
+    }
+    best.map(|(c, _)| c).unwrap_or("idle")
+}
+
+fn speaker_mouth(state: &ProjectState, speaker: &str, abs_s: f64) -> Option<(f64, f64)> {
+    let mut cache = state.mouths.lock().unwrap();
+    if !cache.contains_key(speaker) {
+        let curve = crate::voice::character_mouth_curve(
+            &state.doc,
+            speaker,
+            state.doc.duration_s + 0.5,
+            state.doc.fps,
+        );
+        cache.insert(speaker.to_string(), curve);
+    }
+    let curve = cache.get(speaker)?;
+    let frame = (abs_s * state.doc.fps as f64).round().max(0.0) as usize;
+    curve.get(frame).map(|m| (m.open, m.wide))
+}
+
+fn speeds(index: usize) -> f64 {
+    index as f64 * 1.37 + 0.42
+}
+
+fn pose_for(clip_id: &str, abs_s: f64, phase: f64, seated: bool) -> Pose {
+    let (clip, sits) = clip_for(clip_id);
+    let mut pose = if sits || seated {
+        match clip {
+            Clip::Talk => {
+                let p = sample(Clip::Talk, abs_s, phase);
+                let mut sit = Pose::sitting();
+                sit.mouth = p.mouth;
+                sit.head_yaw = p.head_yaw;
+                sit.head_pitch = p.head_pitch;
+                sit.joints.shoulder_r_pitch = p.joints.shoulder_r_pitch;
+                sit.joints.shoulder_r_roll = p.joints.shoulder_r_roll;
+                sit.joints.elbow_r = p.joints.elbow_r;
+                sit.joints.shoulder_l_pitch = p.joints.shoulder_l_pitch;
+                sit.joints.elbow_l = p.joints.elbow_l;
+                sit.expression = p.expression;
+                sit
+            }
+            Clip::Wave => {
+                let p = sample(Clip::Wave, abs_s, phase);
+                let mut sit = Pose::sitting();
+                sit.joints.shoulder_r_pitch = p.joints.shoulder_r_pitch;
+                sit.joints.shoulder_r_roll = p.joints.shoulder_r_roll;
+                sit.joints.elbow_r = p.joints.elbow_r;
+                sit.joints.elbow_l = p.joints.elbow_l;
+                sit.expression = p.expression;
+                sit.mouth = p.mouth;
+                sit
+            }
+            Clip::Walk | Clip::Carry | Clip::Point | Clip::Idle => {
+                let mut p = Pose::sitting();
+                p.head_yaw = 0.16 * (abs_s * 0.4 + phase).sin();
+                p.bob = 0.003 * (abs_s * 0.9 + phase).sin();
+                if clip == Clip::Point {
+                    p.joints.shoulder_r_pitch = 1.2;
+                    p.joints.elbow_r = 0.25;
+                }
+                p
+            }
+            _ => sample(clip, abs_s, phase),
+        }
+    } else if clip == Clip::Walk || clip == Clip::Carry {
+        sample(clip, abs_s * 1.1, phase)
+    } else {
+        sample(clip, abs_s, phase)
+    };
+    pose.expression = expression_for(clip_id);
+    pose
+}
+
+fn chair(s: &mut Scene, x: f64, z: f64, yaw: f64) {
+    let f = Frame::default().at(v(x, 0.0, z), ry(yaw));
+    s.group = SET;
+    s.cuboid(f, v(0.0, 0.46, 0.0), v(0.48, 0.05, 0.46), 0x77593d);
+    s.cuboid(f, v(0.0, 0.82, -0.24), v(0.48, 0.62, 0.05), 0x8a6f4d);
+    for (lx, lz) in [
+        (-0.20f64, -0.18f64),
+        (0.20, -0.18),
+        (-0.20, 0.18),
+        (0.20, 0.18),
+    ] {
+        s.tube(
+            f.apply(v(lx, 0.0, lz)),
+            f.apply(v(lx, 0.46, lz)),
+            0.025,
+            0.025,
+            0x2e2a33,
+            5,
+            1.0,
+        );
+    }
+}
+
+fn cup(s: &mut Scene, pos: V, col: u32) {
+    s.group = PROP;
+    s.tube(
+        pos,
+        pos + v(0.0, 0.09, 0.0),
+        0.045,
+        0.038,
+        0xf2ead8,
+        10,
+        1.0,
+    );
+    s.tube(
+        pos + v(0.0, 0.082, 0.0),
+        pos + v(0.0, 0.092, 0.0),
+        0.037,
+        0.037,
+        0x4a2c17,
+        10,
+        1.0,
+    );
+    s.tube(
+        pos + v(0.0, 0.01, 0.0),
+        pos + v(0.0, 0.09, 0.0),
+        0.047,
+        0.047,
+        col,
+        10,
+        1.0,
+    );
+}
+
+fn cafe_set(s: &mut Scene) {
+    s.group = SET;
+    s.cuboid(
+        Frame::default(),
+        v(0.0, -0.05, 0.0),
+        v(30.0, 0.1, 30.0),
+        0x8a6f4d,
+    );
+    s.cuboid(
+        Frame::default(),
+        v(0.0, 2.0, -3.2),
+        v(14.0, 4.2, 0.2),
+        0x74604a,
+    );
+    for (y, cols) in [
+        (1.9f64, [0xc74b2e, 0xd9a03d, 0x2e6fc7, 0x3f8a4d]),
+        (2.35, [0xf2ead8, 0xc74b6e, 0x2ea6a0, 0xd9d9d9]),
+    ] {
+        s.cuboid(
+            Frame::default(),
+            v(0.6, y, -3.05),
+            v(4.4, 0.06, 0.3),
+            0x5d4630,
+        );
+        for (i, col) in cols.iter().enumerate() {
+            let x = -1.2 + i as f64 * 1.2;
+            s.tube(
+                v(x, y + 0.03, -3.05),
+                v(x, y + 0.22, -3.05),
+                0.07,
+                0.06,
+                *col,
+                6,
+                1.0,
+            );
+        }
+    }
+    s.cuboid(
+        Frame::default(),
+        v(-2.6, 2.1, -3.08),
+        v(1.7, 1.3, 0.06),
+        0x241d18,
+    );
+    for i in 0..5 {
+        let y = 2.55 - i as f64 * 0.22;
+        let w = 1.25 - (i % 3) as f64 * 0.25;
+        s.cuboid(
+            Frame::default(),
+            v(-2.6, y, -3.04),
+            v(w, 0.07, 0.02),
+            0xf2e3c8,
+        );
+    }
+    for lx in [-1.6f64, 0.0, 1.6] {
+        s.tube(
+            v(lx, 3.4, 0.2),
+            v(lx, 2.55, 0.2),
+            0.02,
+            0.02,
+            0x2e2a33,
+            5,
+            1.0,
+        );
+        s.ball(
+            Frame::default(),
+            v(lx, 2.45, 0.2),
+            v(0.16, 0.13, 0.16),
+            0xffd9a0,
+            Basis::default(),
+            8,
+        );
+        s.tube(
+            v(lx, 2.55, 0.2),
+            v(lx, 2.62, 0.2),
+            0.10,
+            0.13,
+            0x2e6fc7,
+            8,
+            1.0,
+        );
+    }
+    s.tube(
+        v(-3.2, 0.0, -1.6),
+        v(-3.2, 0.7, -1.6),
+        0.05,
+        0.04,
+        0x6b4a2f,
+        6,
+        1.0,
+    );
+    for (dx, dy, dz) in [
+        (0.0f64, 1.0f64, 0.0f64),
+        (-0.25, 0.85, 0.1),
+        (0.25, 0.9, -0.08),
+    ] {
+        s.ball(
+            Frame::default(),
+            v(-3.2 + dx, dy, -1.6 + dz),
+            v(0.32, 0.30, 0.32),
+            0x4d7a3a,
+            Basis::default(),
+            8,
+        );
+    }
+    s.group = PROP;
+    s.tube(
+        v(0.0, TABLE_TOP - 0.035, 0.25),
+        v(0.0, TABLE_TOP, 0.25),
+        0.58,
+        0.58,
+        0x9a7a52,
+        18,
+        1.0,
+    );
+    s.tube(
+        v(0.0, 0.03, 0.25),
+        v(0.0, TABLE_TOP - 0.03, 0.25),
+        0.055,
+        0.055,
+        0x2e2a33,
+        8,
+        1.0,
+    );
+    s.tube(
+        v(0.0, 0.0, 0.25),
+        v(0.0, 0.03, 0.25),
+        0.34,
+        0.30,
+        0x2e2a33,
+        12,
+        1.0,
+    );
+    chair(s, -1.08, 0.25, PI / 2.0);
+    chair(s, 1.08, 0.25, -PI / 2.0);
+}
+
+fn apply_camera(s: &mut Scene, shot: &ShotDefinition, u: f64, focus: V) {
+    let center = v(0.0, 1.0, 0.15);
+    let lens = shot.lens_mm;
+    match shot.camera.to_ascii_lowercase().as_str() {
+        "close" | "close-up" | "close_up" | "primo_piano" | "primo piano" => {
+            // Frame one subject at head-and-shoulders distance, from the side
+            // facing the table's centre.
+            let mut dir = v(center.x - focus.x, 0.0, center.z - focus.z);
+            if dir.len() < 0.2 {
+                dir = v(0.0, 0.0, 1.0);
+            }
+            let dir = dir.unit();
+            // Head-and-shoulders distance: keeps the face and shoulders in
+            // frame without the wide-angle distortion of a very close eye.
+            let dist = 2.75;
+            let eye = v(focus.x, 1.42, focus.z) + dir * dist;
+            s.camera(eye, v(focus.x, 1.14, focus.z), lens.min(60.0));
+        }
+        "wide" | "campo_largo" | "campo largo" | "establishing" => {
+            s.camera(v(0.0, 1.85, 5.4 - 0.3 * u), v(0.0, 0.95, 0.05), lens);
+        }
+        "dolly_in" | "dolly" | "carrellata" | "push_in" | "push in" => {
+            let e = smooth(0.0, 1.0, u);
+            s.camera(
+                v(-2.55 + 0.55 * e, 1.62, 3.85 - 0.95 * e),
+                v(0.0, 1.0, 0.15),
+                lens,
+            );
+        }
+        "orbit" | "orbita" => {
+            let a = -0.55 + 1.25 * u;
+            let r = 4.1;
+            s.camera(
+                center + v(r * a.sin(), 0.62, r * a.cos()),
+                v(0.0, 0.98, 0.15),
+                lens,
+            );
+        }
+        "pan" | "panoramica" => {
+            s.camera(
+                v(-1.6 + 3.2 * u, 1.6, 4.1),
+                v(-0.25 + 0.5 * u, 0.98, 0.15),
+                lens,
+            );
+        }
+        _ => {
+            // Static stays locked; a small breathing drift keeps it alive.
+            let drift = (u - 0.5) * 0.04;
+            s.camera(v(drift, 1.62, 4.35), v(0.0, 0.95, 0.1), lens);
+        }
+    }
+}
+
+fn focus_point(doc: &ProjectDocument, shot: &ShotDefinition) -> V {
+    // Prefer a character doing a non-idle action in this shot, then whoever
+    // speaks in the shot, and only then the lead.
+    let seat_of = |id: &str| -> Option<V> {
+        doc.characters.iter().position(|x| x.id == id).map(|idx| {
+            let (pos, _, _) = seat(idx, spec_for(&doc.characters[idx].preset).species);
+            pos
+        })
+    };
+    for c in &doc.characters {
+        if shot.actions.iter().any(|a| {
+            a.character == c.id && !matches!(a.clip.as_str(), "idle" | "sit_talk" | "talk")
+        }) {
+            if let Some(pos) = seat_of(&c.id) {
+                return pos;
+            }
+        }
+    }
+    if let Some(line) = doc
+        .audio
+        .lines
+        .iter()
+        .find(|l| l.start_s >= shot.start_s && l.start_s < shot.end_s)
+    {
+        if let Some(pos) = seat_of(&line.speaker) {
+            return pos;
+        }
+    }
+    let idx = doc.characters.len().min(1) - 1;
+    let (pos, _, _) = seat(idx, spec_for(&doc.characters[idx].preset).species);
+    pos
+}
+
+/// Resolve a character's external asset: a direct `.glb`/`.gltf` path or an
+/// id in `assets/registry.json`.
+fn resolve_asset(id: &str) -> Option<String> {
+    if (id.ends_with(".glb") || id.ends_with(".gltf")) && std::path::Path::new(id).is_file() {
+        return Some(id.to_string());
+    }
+    let text = std::fs::read_to_string("assets/registry.json").ok()?;
+    let reg = crate::assets::AssetRegistry::from_json(&text).ok()?;
+    reg.get(id).map(|a| a.path.clone())
+}
+
+pub fn stage(s: &mut Scene, t: &mut Beat) {
+    let Some(state) = current() else {
+        return;
+    };
+    let doc = &state.doc;
+    let shot = doc.shots.get(t.slot).or_else(|| doc.shots.get(t.shot));
+    let Some(shot) = shot else {
+        return;
+    };
+    let len = shot.end_s - shot.start_s;
+    let abs_s = shot.start_s + t.local as f64 / doc.fps.max(1) as f64;
+    let u = if len > 0.0 {
+        ((abs_s - shot.start_s) / len).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    s.high = v(122.0, 106.0, 88.0);
+    s.low = v(238.0, 218.0, 186.0);
+    s.sun = v(0.45, 0.85, 0.30);
+    s.far_fog = 45.0;
+    let focus = focus_point(doc, shot);
+    apply_camera(s, shot, u, focus);
+    cafe_set(s);
+    if s.empty {
+        return;
+    }
+    let shot_ref = shoot_shot(doc, abs_s);
+    for (i, c) in doc.characters.iter().enumerate() {
+        let spec = spec_for(&c.preset);
+        let (root, yaw, fixed_seat) = seat(i, spec.species);
+        let clip_id = active_clip(doc, shot_ref, &c.id, abs_s);
+        if let Some(asset_id) = &c.asset {
+            match resolve_asset(asset_id) {
+                Some(path) => {
+                    let frame = Frame::default().at(v(root.x, 0.0, root.z), ry(yaw));
+                    // Prefer an animation matching the action clip, else "walk".
+                    let anim = match clip_id {
+                        "walk" | "run" => "walk",
+                        "wave" => "wave",
+                        other => other,
+                    };
+                    crate::glb::draw_animated(s, frame, &path, anim, abs_s, &[], 0);
+                }
+                None => {
+                    if s.empty {
+                        continue;
+                    }
+                    // Fall back to the procedural character so a missing asset
+                    // never blanks the frame.
+                    let pose = Pose::sitting();
+                    let _ = pose;
+                    draw_character(s, &spec, root, yaw, &pose, abs_s);
+                }
+            }
+            continue;
+        }
+        let mut pose = pose_for(clip_id, abs_s, speeds(i), fixed_seat);
+        if let Some((open, wide)) = speaker_mouth(&state, &c.id, abs_s) {
+            if open > 0.04 {
+                pose.mouth = open.clamp(0.0, 1.0);
+                // Wide vowels also slightly soften the head yaw.
+                pose.head_pitch *= 1.0 - 0.15 * wide;
+            }
+        }
+        draw_character(s, &spec, root, yaw, &pose, abs_s);
+    }
+    // A pair of cups on the table ties the set together.
+    cup(s, v(-0.34, TABLE_TOP, 0.32), 0xc74b2e);
+    cup(s, v(0.40, TABLE_TOP, 0.16), 0x2e6fc7);
+}
+
+/// Install a project and build the playable `Film` for it. Calling again
+/// replaces the active project (one project per process render).
+pub fn film_for(doc: &ProjectDocument) -> Result<Film, String> {
+    doc.validate()?;
+    let state = Arc::new(ProjectState {
+        doc: doc.clone(),
+        mouths: Mutex::new(HashMap::new()),
+    });
+    *CURRENT.get_or_init(|| RwLock::new(None)).write().unwrap() = Some(state);
+    if let Ok(mut f) = FPS_HINT.lock() {
+        *f = doc.fps;
+    }
+    let fps = doc.fps;
+    let at = |sec: f64| -> u32 { (sec * fps as f64).round().max(0.0) as u32 };
+    let mut shots = Vec::with_capacity(doc.shots.len());
+    for (i, sh) in doc.shots.iter().enumerate() {
+        let start = at(sh.start_s);
+        let end = at(sh.end_s);
+        let mut len = end.saturating_sub(start).max(1);
+        if i + 1 == doc.shots.len() {
+            let total = at(doc.duration_s).max(1);
+            let so_far: u32 = shots.iter().map(|s: &Shot| s.length).sum();
+            len = total.saturating_sub(so_far).max(1);
+        }
+        let name: &'static str = Box::leak(sh.name.clone().into_boxed_str());
+        shots.push(Shot::new(name, len, stage));
+    }
+    let film = Film { fps, shots };
+    film.validate()?;
+    Ok(film)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::director::parse_brief;
+
+    #[test]
+    fn cafe_project_renders_shots_and_mouths() {
+        let doc = ProjectDocument::cafe_sketch();
+        let film = film_for(&doc).unwrap();
+        assert_eq!(film.fps, 30);
+        assert_eq!(film.shots.len(), 4);
+        assert_eq!(film.total(), 600);
+        let mut s = Scene::new(false);
+        stage(&mut s, &mut film.beat(0).unwrap());
+        assert!(!s.triangles.is_empty());
+        // Marco speaks at 0.6 s: his mouth must be open somewhere in the first second.
+        let mut open = false;
+        for f in 18..30 {
+            let mut sc = Scene::new(false);
+            stage(&mut sc, &mut film.beat(f).unwrap());
+            let _ = sc.triangles.len();
+            let state = current().unwrap();
+            if state
+                .mouths
+                .lock()
+                .unwrap()
+                .get("marco")
+                .is_some_and(|c| c.get(f as usize).is_some_and(|m| m.open > 0.2))
+            {
+                open = true;
+                break;
+            }
+        }
+        assert!(open, "synthesized voice should open Marco's mouth");
+    }
+
+    #[test]
+    fn directed_brief_builds_a_renderable_film() {
+        let doc = parse_brief(
+            "titolo: Prova\ndurata: 6\npersonaggi: marco, sofia\nMARCO: Ciao Sofia.\nSOFIA: Ciao Marco, come va?\nscena: campo largo, Marco saluta.\n",
+        )
+        .unwrap();
+        let film = film_for(&doc).unwrap();
+        assert!(film.total() >= 150);
+        for f in [0, film.total() / 2, film.total() - 1] {
+            let mut s = Scene::new(false);
+            stage(&mut s, &mut film.beat(f).unwrap());
+            assert!(!s.triangles.is_empty());
+        }
+    }
+
+    #[test]
+    fn every_camera_label_sets_a_valid_camera() {
+        for cam in ["static", "wide", "close", "dolly_in", "orbit", "pan"] {
+            let mut doc = ProjectDocument::cafe_sketch();
+            doc.shots[0].camera = cam.to_string();
+            let film = film_for(&doc).unwrap();
+            let (c, _) = crate::render::sample(
+                &film,
+                20,
+                0,
+                false,
+                &crate::render::Format::LANDSCAPE,
+                crate::render::MAX_TRIANGLES,
+            )
+            .unwrap();
+            assert!(c.focal > 0.0 && c.dist > 0.0, "{cam}");
+        }
+    }
+}

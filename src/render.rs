@@ -180,7 +180,7 @@ pub fn sample(
 ) -> Result<(Cam, Vec<Face>), String> {
     let mut t = film.beat(f)?;
     let mut s = Scene::new(clean);
-    (film.shots[t.shot].stage)(&mut s, &mut t);
+    (film.shots[t.slot].stage)(&mut s, &mut t);
     // Grazing rig: drop the camera and flatten its aim together, so the preset
     // skims the ground instead of looking down at it.
     let graze = graze();

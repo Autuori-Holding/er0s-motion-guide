@@ -91,14 +91,71 @@ pub fn command(args: &[String]) -> Result<(), String> {
 }
 
 impl Editor {
+    /// Fresh, full-length edit for the film as loaded.
+    pub fn default_edit(&self) -> crate::edit::EditList {
+        crate::edit::EditList {
+            version: crate::edit::EDIT_VERSION,
+            film: self.film.clone(),
+            shots: self
+                .shots
+                .iter()
+                .enumerate()
+                .map(|(i, (name, _, length))| crate::edit::EditShot {
+                    name: name.clone(),
+                    source: i,
+                    in_frame: 0,
+                    out_frame: *length,
+                })
+                .collect(),
+            subtitles: Vec::new(),
+            audio: Vec::new(),
+        }
+    }
+
+    fn edit_valid(&self, edit: &crate::edit::EditList) -> Result<(), String> {
+        edit.validate_shape()?;
+        for e in &edit.shots {
+            let Some((_, _, len)) = self.shots.get(e.source) else {
+                return Err(format!(
+                    "shot '{}' uses unknown source {}",
+                    e.name, e.source
+                ));
+            };
+            if e.in_frame >= e.out_frame || e.out_frame > *len {
+                return Err(format!(
+                    "shot '{}' range {}..{} outside source {} (0..{})",
+                    e.name, e.in_frame, e.out_frame, e.source, len
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn edit_frames(&self, edit: &crate::edit::EditList) -> u32 {
+        edit.shots
+            .iter()
+            .map(|s| s.out_frame.saturating_sub(s.in_frame))
+            .sum()
+    }
+
+    fn edit_persist_path(&self) -> PathBuf {
+        cache_dir().join(&self.film).join("edit.json")
+    }
+
     pub fn serve(&self, port: u16) -> Result<(), String> {
         let listener =
             TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("port {port}: {e}"))?;
+        let initial = std::fs::read_to_string(self.edit_persist_path())
+            .ok()
+            .and_then(|t| crate::edit::EditList::from_json(&t).ok())
+            .filter(|e| e.film == self.film && self.edit_valid(e).is_ok())
+            .unwrap_or_else(|| self.default_edit());
         let render = Mutex::new(());
+        let state = Mutex::new(initial);
         for stream in listener.incoming() {
             match stream {
                 Ok(mut s) => {
-                    if let Err(e) = self.handle(&mut s, &render) {
+                    if let Err(e) = self.handle(&mut s, &render, &state) {
                         let _ = respond(
                             &mut s,
                             "500 Internal Server Error",
@@ -113,12 +170,19 @@ impl Editor {
         Ok(())
     }
 
-    fn handle(&self, stream: &mut TcpStream, render: &Mutex<()>) -> Result<(), String> {
+    fn handle(
+        &self,
+        stream: &mut TcpStream,
+        render: &Mutex<()>,
+        state: &Mutex<crate::edit::EditList>,
+    ) -> Result<(), String> {
         let mut line = String::new();
+        let mut body = Vec::new();
         {
             let mut r = BufReader::new(&*stream);
             r.read_line(&mut line).map_err(|e| e.to_string())?;
             let mut head = String::new();
+            let mut content_length = 0usize;
             loop {
                 head.clear();
                 if r.read_line(&mut head).map_err(|e| e.to_string())? == 0
@@ -127,28 +191,78 @@ impl Editor {
                 {
                     break;
                 }
+                if let Some((k, v)) = head.split_once(':') {
+                    if k.trim().eq_ignore_ascii_case("content-length") {
+                        content_length = v.trim().parse().unwrap_or(0).min(4 * 1024 * 1024);
+                    }
+                }
+            }
+            if content_length > 0 {
+                body.resize(content_length, 0);
+                std::io::Read::read_exact(&mut r, &mut body).map_err(|e| e.to_string())?;
             }
         }
-        let target = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+        let mut parts = line.split_whitespace();
+        let method = parts.next().unwrap_or("GET").to_string();
+        let target = parts.next().unwrap_or("/").to_string();
         let (path, query) = match target.split_once('?') {
             Some((p, q)) => (p.to_string(), q.to_string()),
             None => (target.clone(), String::new()),
         };
-        match path.as_str() {
-            "/" | "/index.html" => respond(
+        match (method.as_str(), path.as_str()) {
+            ("GET", "/" | "/index.html") => respond(
                 stream,
                 "200 OK",
                 "text/html; charset=utf-8",
                 PAGE.as_bytes(),
             ),
-            "/shots.json" => {
+            ("GET", "/shots.json") => {
                 let body = self.shots_json();
                 respond(stream, "200 OK", "application/json", body.as_bytes())
             }
-            "/frame.png" => {
+            ("GET", "/edit.json") => {
+                let edit = state.lock().unwrap().clone();
+                respond(
+                    stream,
+                    "200 OK",
+                    "application/json",
+                    edit.to_json().as_bytes(),
+                )
+            }
+            ("POST", "/edit.json") => {
+                let text =
+                    String::from_utf8(body).map_err(|_| "edit body is not UTF-8".to_string());
+                let parsed = text.and_then(|t| crate::edit::EditList::from_json(&t));
+                match parsed {
+                    Err(e) => respond(stream, "400 Bad Request", "text/plain", e.as_bytes()),
+                    Ok(edit) => match self.edit_valid(&edit) {
+                        Err(e) => respond(stream, "400 Bad Request", "text/plain", e.as_bytes()),
+                        Ok(()) => {
+                            let frames = self.edit_frames(&edit);
+                            let persist = self.edit_persist_path();
+                            if let Some(dir) = persist.parent() {
+                                let _ = std::fs::create_dir_all(dir);
+                            }
+                            let _ = std::fs::write(&persist, edit.to_json());
+                            *state.lock().unwrap() = edit.clone();
+                            let reply = format!(
+                                "{{\"ok\":true,\"film\":\"{}\",\"fps\":{},\"frames\":{},\"duration\":{:.3},\"edit\":{}}}",
+                                escape(&self.film),
+                                self.fps,
+                                frames,
+                                frames as f64 / self.fps.max(1) as f64,
+                                edit.to_json()
+                            );
+                            respond(stream, "200 OK", "application/json", reply.as_bytes())
+                        }
+                    },
+                }
+            }
+            ("GET", "/frame.png") => {
                 let frame = self.frame_of(&query);
                 let _guard = render.lock().unwrap();
-                match self.still(frame) {
+                let edit = state.lock().unwrap().clone();
+                match self.still(frame, &edit) {
                     Ok(png) => respond(stream, "200 OK", "image/png", &png),
                     Err(e) => respond(
                         stream,
@@ -158,7 +272,7 @@ impl Editor {
                     ),
                 }
             }
-            "/favicon.ico" => respond(stream, "204 No Content", "image/x-icon", b""),
+            ("GET", "/favicon.ico") => respond(stream, "204 No Content", "image/x-icon", b""),
             _ => respond(stream, "404 Not Found", "text/plain", b"not found"),
         }
     }
@@ -200,15 +314,27 @@ impl Editor {
         )
     }
 
-    /// PNG of one frame, cached under `~/.cache/er0s-editor/<film>/`.
-    fn still(&self, frame: u32) -> Result<Vec<u8>, String> {
+    /// PNG of one frame of the edited timeline, cached under
+    /// `~/.cache/er0s-editor/<film>/<edit-hash>/`.
+    fn still(&self, frame: u32, edit: &crate::edit::EditList) -> Result<Vec<u8>, String> {
+        let key = format!("{:016x}", crate::edit::fnv(&edit.to_json()));
         let dir = cache_dir().join(&self.film);
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let png = dir.join(format!("{frame:06}.png"));
+        let edit_path = dir.join("edit.json");
+        let text = edit.to_json();
+        let needs_write = std::fs::read_to_string(&edit_path)
+            .map(|old| old != text)
+            .unwrap_or(true);
+        if needs_write {
+            std::fs::write(&edit_path, &text).map_err(|e| e.to_string())?;
+        }
+        let cache = dir.join(&key);
+        std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
+        let png = cache.join(format!("{frame:06}.png"));
         if let Ok(bytes) = std::fs::read(&png) {
             return Ok(bytes);
         }
-        let mp4 = dir.join(format!("{frame:06}.mp4"));
+        let mp4 = cache.join(format!("{frame:06}.mp4"));
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let size = format!("{}x{}", self.size.0, self.size.1);
         let out = Command::new(exe)
@@ -222,6 +348,8 @@ impl Editor {
                 &size,
             ])
             .args(["--out", &mp4.to_string_lossy()])
+            .arg("--edit")
+            .arg(&edit_path)
             .args(&self.extra)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())

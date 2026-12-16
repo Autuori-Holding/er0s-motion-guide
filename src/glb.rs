@@ -126,6 +126,21 @@ pub struct Skin {
     pub ibm: Vec<Mat4>,
 }
 
+pub struct Channel {
+    pub node: usize,
+    /// `translation`, `rotation`, `scale` or `weights`.
+    pub path: String,
+    pub times: Vec<f64>,
+    pub values: Vec<f64>,
+    pub comps: usize,
+    pub step: bool,
+}
+
+pub struct Animation {
+    pub name: String,
+    pub channels: Vec<Channel>,
+}
+
 struct Accessor {
     view: usize,
     offset: usize,
@@ -138,6 +153,7 @@ pub struct Asset {
     pub nodes: Vec<Node>,
     pub meshes: Vec<Mesh>,
     pub skins: Vec<Skin>,
+    pub animations: Vec<Animation>,
     pub roots: Vec<usize>,
     buffers: Vec<Vec<u8>>,
     views: Vec<(usize, usize, usize)>,
@@ -233,6 +249,7 @@ impl Asset {
             nodes: Vec::new(),
             meshes: Vec::new(),
             skins: Vec::new(),
+            animations: Vec::new(),
             roots: Vec::new(),
             buffers,
             views,
@@ -242,6 +259,7 @@ impl Asset {
         asset.nodes = asset.read_nodes(&doc)?;
         asset.meshes = asset.read_meshes(&doc)?;
         asset.skins = asset.read_skins(&doc)?;
+        asset.animations = asset.read_animations(&doc)?;
         asset.roots = doc
             .get("scenes")
             .and_then(|s| s.as_array())
@@ -436,6 +454,81 @@ impl Asset {
         Ok(out)
     }
 
+    fn accessor_comps(&self, index: usize) -> usize {
+        self.accessors.get(index).map(|a| a.comps).unwrap_or(0)
+    }
+
+    fn read_animations(&self, doc: &Value) -> Result<Vec<Animation>, String> {
+        let mut out = Vec::new();
+        for (ai, a) in doc
+            .get("animations")
+            .and_then(|x| x.as_array())
+            .cloned()
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+        {
+            let samplers = a
+                .get("samplers")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default();
+            let mut channels = Vec::new();
+            for ch in a
+                .get("channels")
+                .and_then(|x| x.as_array())
+                .cloned()
+                .unwrap_or_default()
+            {
+                let Some(si) = idx(&ch, "sampler") else {
+                    continue;
+                };
+                let Some(samp) = samplers.get(si) else {
+                    continue;
+                };
+                let target = ch.get("target").cloned().unwrap_or(Value::Null);
+                let Some(node) = idx(&target, "node") else {
+                    continue;
+                };
+                let path = target
+                    .get("path")
+                    .and_then(|x| x.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if !matches!(path.as_str(), "translation" | "rotation" | "scale") {
+                    continue;
+                }
+                let (Some(in_i), Some(out_i)) = (idx(samp, "input"), idx(samp, "output")) else {
+                    continue;
+                };
+                let times = self.read(in_i)?;
+                let values = self.read(out_i)?;
+                let comps = self.accessor_comps(out_i).max(1);
+                if times.is_empty() || values.len() < comps {
+                    continue;
+                }
+                channels.push(Channel {
+                    node,
+                    path,
+                    times,
+                    values,
+                    comps,
+                    step: samp
+                        .get("interpolation")
+                        .and_then(|x| x.as_str())
+                        .is_some_and(|i| i.eq_ignore_ascii_case("step")),
+                });
+            }
+            let name = a
+                .get("name")
+                .and_then(|x| x.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("animation_{ai}"));
+            out.push(Animation { name, channels });
+        }
+        Ok(out)
+    }
+
     fn read(&self, index: usize) -> Result<Vec<f64>, String> {
         let acc = self
             .accessors
@@ -496,20 +589,82 @@ impl Asset {
     /// Local matrix of every node, with `rotations[i]` (XYZ Euler, radians)
     /// replacing the rotation of node i. Missing entries keep the file's pose.
     pub fn locals(&self, rotations: &[[f64; 3]]) -> Vec<Mat4> {
+        self.locals_at(rotations, None)
+    }
+
+    /// Local matrices with an animation sampled at `anim_t` seconds and
+    /// optional manual Euler overrides on top.
+    pub fn locals_at(&self, rotations: &[[f64; 3]], anim: Option<(usize, f64)>) -> Vec<Mat4> {
+        let mut t: Vec<V> = self.nodes.iter().map(|n| n.t).collect();
+        let mut q: Vec<[f64; 4]> = self.nodes.iter().map(|n| n.q).collect();
+        let mut sc: Vec<V> = self.nodes.iter().map(|n| n.s).collect();
+        let mut animated = vec![false; self.nodes.len()];
+        if let Some((ai, at)) = anim {
+            if let Some(animation) = self.animations.get(ai) {
+                for ch in &animation.channels {
+                    let Some(node) = self.nodes.get(ch.node) else {
+                        continue;
+                    };
+                    let _ = node;
+                    let val = sample_channel(ch, at);
+                    match ch.path.as_str() {
+                        "translation" if val.len() >= 3 => {
+                            t[ch.node] = v(val[0], val[1], val[2]);
+                            animated[ch.node] = true;
+                        }
+                        "scale" if val.len() >= 3 => {
+                            sc[ch.node] = v(val[0], val[1], val[2]);
+                            animated[ch.node] = true;
+                        }
+                        "rotation" if val.len() >= 4 => {
+                            let len = (val[0] * val[0]
+                                + val[1] * val[1]
+                                + val[2] * val[2]
+                                + val[3] * val[3])
+                                .sqrt();
+                            if len > 1e-12 {
+                                q[ch.node] =
+                                    [val[0] / len, val[1] / len, val[2] / len, val[3] / len];
+                                animated[ch.node] = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
         self.nodes
             .iter()
             .enumerate()
             .map(|(i, n)| {
                 if let Some(m) = n.matrix {
-                    return m;
+                    if !animated[i] && rotations.get(i).is_none() {
+                        return m;
+                    }
                 }
-                let q = match rotations.get(i) {
+                let qi = match rotations.get(i) {
                     Some(r) => euler(r[0], r[1], r[2]),
-                    None => n.q,
+                    None => q[i],
                 };
-                compose(n.t, q, n.s)
+                compose(t[i], qi, sc[i])
             })
             .collect()
+    }
+
+    pub fn animation_names(&self) -> Vec<&str> {
+        self.animations.iter().map(|a| a.name.as_str()).collect()
+    }
+
+    pub fn animation_duration(&self, index: usize) -> f64 {
+        self.animations
+            .get(index)
+            .map(|a| {
+                a.channels
+                    .iter()
+                    .filter_map(|c| c.times.last().copied())
+                    .fold(0.0f64, f64::max)
+            })
+            .unwrap_or(0.0)
     }
 
     fn world(&self, local: &[Mat4]) -> Vec<Mat4> {
@@ -533,7 +688,22 @@ impl Asset {
     /// Every skinned triangle in world space, with its material colour.
     pub fn triangles(&self, rotations: &[[f64; 3]]) -> Vec<(u32, [V; 3])> {
         let local = self.locals(rotations);
-        let world = self.world(&local);
+        self.triangles_from_locals(&local)
+    }
+
+    /// Skinned triangles at an animation time, with optional Euler overrides.
+    pub fn triangles_animated(
+        &self,
+        anim: usize,
+        t: f64,
+        rotations: &[[f64; 3]],
+    ) -> Vec<(u32, [V; 3])> {
+        let local = self.locals_at(rotations, Some((anim, t)));
+        self.triangles_from_locals(&local)
+    }
+
+    fn triangles_from_locals(&self, local: &[Mat4]) -> Vec<(u32, [V; 3])> {
+        let world = self.world(local);
         let mut out = Vec::new();
         for (ni, node) in self.nodes.iter().enumerate() {
             let (Some(mi), Some(si)) = (node.mesh, node.skin) else {
@@ -597,6 +767,69 @@ impl Asset {
         }
         (lo, hi)
     }
+}
+
+fn sample_channel(ch: &Channel, t: f64) -> Vec<f64> {
+    let n = ch.times.len();
+    let c = ch.comps.max(1);
+    if n == 0 || ch.values.len() < c {
+        return Vec::new();
+    }
+    let at = |i: usize| -> Vec<f64> {
+        let s = i * c;
+        ch.values
+            .get(s..s + c)
+            .map(|x| x.to_vec())
+            .unwrap_or_default()
+    };
+    if t <= ch.times[0] {
+        return at(0);
+    }
+    if t >= ch.times[n - 1] {
+        return at(n - 1);
+    }
+    let mut i = 0usize;
+    while i + 1 < n && ch.times[i + 1] <= t {
+        i += 1;
+    }
+    let a = at(i);
+    if ch.step || i + 1 >= n || a.is_empty() {
+        return a;
+    }
+    let b = at(i + 1);
+    let span = ch.times[i + 1] - ch.times[i];
+    let u = if span.abs() > 1e-12 {
+        ((t - ch.times[i]) / span).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    if c == 4 {
+        // Normalized quaternion interpolation (nlerp is exact enough for the
+        // small steps between glTF samples and stays stable at opposite signs).
+        let mut bb = b.clone();
+        let dot: f64 = a.iter().zip(bb.iter()).map(|(x, y)| x * y).sum();
+        if dot < 0.0 {
+            for y in &mut bb {
+                *y = -*y;
+            }
+        }
+        let mut out: Vec<f64> = a
+            .iter()
+            .zip(bb.iter())
+            .map(|(x, y)| x + (y - x) * u)
+            .collect();
+        let len = out.iter().map(|x| x * x).sum::<f64>().sqrt();
+        if len > 1e-12 {
+            for x in &mut out {
+                *x /= len;
+            }
+        }
+        return out;
+    }
+    a.iter()
+        .zip(b.iter())
+        .map(|(x, y)| x + (y - x) * u)
+        .collect()
 }
 
 /// XYZ Euler (radians) to a glTF quaternion (x, y, z, w).
@@ -680,6 +913,53 @@ pub fn draw(
     }
 }
 
+/// Draw a skinned glTF/GLB at `anim_t` seconds of the named animation.
+/// Falls back to the rest pose when the animation name is absent.
+pub fn draw_animated(
+    scene: &mut crate::scene::Scene,
+    t: Frame,
+    path: &str,
+    animation: &str,
+    anim_t: f64,
+    rotations: &[[f64; 3]],
+    col: u32,
+) {
+    match Asset::load_cached(path) {
+        Ok(asset) => {
+            let index = asset
+                .animations
+                .iter()
+                .position(|a| a.name.eq_ignore_ascii_case(animation))
+                .or_else(|| {
+                    asset.animations.iter().position(|a| {
+                        a.name
+                            .to_ascii_lowercase()
+                            .contains(&animation.to_ascii_lowercase())
+                    })
+                });
+            let tris = match index {
+                Some(i) => asset.triangles_animated(i, anim_t, rotations),
+                None => asset.triangles(rotations),
+            };
+            let f = t.at(O, Basis::default());
+            for (c, [a, b, d]) in tris {
+                scene.tri(
+                    f.apply(a),
+                    f.apply(b),
+                    f.apply(d),
+                    if col == 0 { c } else { col },
+                );
+            }
+        }
+        Err(e) => {
+            if crate::glb::warn_once(path) {
+                eprintln!("glb: {e}");
+            }
+            scene.cuboid(t, O, v(1.0, 1.0, 1.0), 0xff00ff);
+        }
+    }
+}
+
 fn warn_once(path: &str) -> bool {
     static SEEN: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
     let seen = SEEN.get_or_init(|| Mutex::new(std::collections::HashSet::new()));
@@ -689,6 +969,42 @@ fn warn_once(path: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn animation_samples_and_moves_the_skinned_bar() {
+        let asset = Asset::load_cached("fixtures/rigged-bar-animated.glb").unwrap();
+        assert_eq!(asset.animation_names(), vec!["swing"]);
+        assert!((asset.animation_duration(0) - 1.0).abs() < 1e-6);
+        let rest = asset.triangles(&[]);
+        let at0 = asset.triangles_animated(0, 0.0, &[]);
+        let moved = asset.triangles_animated(0, 0.5, &[]);
+        assert_eq!(rest.len(), moved.len());
+        let mut max_rest = 0.0f64;
+        let mut max_move = 0.0f64;
+        for ((_, a), (_, b)) in rest.iter().zip(at0.iter()) {
+            for k in 0..3 {
+                max_rest = max_rest.max((a[k] - b[k]).len());
+            }
+        }
+        for ((_, a), (_, b)) in rest.iter().zip(moved.iter()) {
+            for k in 0..3 {
+                max_move = max_move.max((a[k] - b[k]).len());
+            }
+        }
+        assert!(max_rest < 1e-6, "t=0 must match rest pose: {max_rest}");
+        assert!(max_move > 0.05, "mid-animation pose must move: {max_move}");
+        let mut scene = crate::scene::Scene::new(false);
+        draw_animated(
+            &mut scene,
+            Frame::default(),
+            "fixtures/rigged-bar-animated.glb",
+            "swing",
+            0.5,
+            &[],
+            0,
+        );
+        assert_eq!(scene.triangles.len(), 28);
+    }
 
     #[test]
     fn loads_the_rigged_bar_fixture() {

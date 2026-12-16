@@ -1,0 +1,137 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+env:
+  SCULTA_VERSION: v0.4.7
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Install ffmpeg (macOS)
+        if: runner.os == 'macOS'
+        run: brew install ffmpeg
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg -y
+      - name: Build release binary
+        run: cargo build --release
+      - name: Download Sculta (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          case "$(uname -s)" in
+            Linux) os=linux ;;
+            Darwin) os=macos ;;
+            *) echo "unexpected OS: $(uname -s)" >&2; exit 1 ;;
+          esac
+          case "$(uname -m)" in
+            x86_64|amd64) arch=x86_64 ;;
+            arm64|aarch64) arch=aarch64 ;;
+            *) echo "unexpected arch: $(uname -m)" >&2; exit 1 ;;
+          esac
+          if [ "$os" = linux ]; then asset="sculta-linux-$arch-musl.tar.gz"; else asset="sculta-macos-$arch.tar.gz"; fi
+          base="https://github.com/wrong-nebula/sculta/releases/download/$SCULTA_VERSION"
+          curl -fsSL "$base/$asset" -o "$asset"
+          curl -fsSL "$base/${asset%.tar.gz}.sha256" -o checksums.txt
+          expected=$(awk -v name="$asset" '$2 == name { print $1 }' checksums.txt)
+          if [ "$os" = linux ]; then actual=$(sha256sum "$asset" | awk '{print $1}'); else actual=$(shasum -a 256 "$asset" | awk '{print $1}'); fi
+          test -n "$expected" && test "$expected" = "$actual"
+          mkdir -p dist/er0s-motion-guide
+          tar -xzf "$asset" -C dist/er0s-motion-guide sculta sculta-mcp
+          cp target/release/er0s-motion-guide dist/er0s-motion-guide/
+          cp -R assets dist/er0s-motion-guide/
+          cp LICENSE dist/er0s-motion-guide/LICENSE-er0s-motion-guide.txt
+          cp README.md docs/INSTALL.md docs/BETA.md dist/er0s-motion-guide/
+          curl -fsSL "https://raw.githubusercontent.com/wrong-nebula/sculta/$SCULTA_VERSION/LICENSE" -o dist/er0s-motion-guide/LICENSE-sculta.txt
+      - name: Download Sculta (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $Asset = "sculta-windows-x86_64.zip"
+          $Base = "https://github.com/wrong-nebula/sculta/releases/download/$env:SCULTA_VERSION"
+          New-Item -ItemType Directory -Force -Path dist/er0s-motion-guide | Out-Null
+          Invoke-WebRequest -Uri "$Base/$Asset" -OutFile $Asset -UseBasicParsing
+          Invoke-WebRequest -Uri "$Base/sculta-windows-x86_64.sha256" -OutFile checksums.txt -UseBasicParsing
+          $Digest = (Get-FileHash -Path $Asset -Algorithm SHA256).Hash
+          if ((Get-Content checksums.txt) -notcontains "$Digest  $Asset") { throw "SHA-256 verification failed for $Asset" }
+          Expand-Archive -Path $Asset -DestinationPath dist/er0s-motion-guide -Force
+          Copy-Item target/release/er0s-motion-guide.exe dist/er0s-motion-guide/
+          Copy-Item assets dist/er0s-motion-guide/assets -Recurse
+          Copy-Item LICENSE dist/er0s-motion-guide/LICENSE-er0s-motion-guide.txt
+          Copy-Item -Path @('README.md','docs/INSTALL.md','docs/BETA.md') -Destination dist/er0s-motion-guide/
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/wrong-nebula/sculta/$env:SCULTA_VERSION/LICENSE" -OutFile dist/er0s-motion-guide/LICENSE-sculta.txt -UseBasicParsing
+      - name: Smoke test package
+        shell: bash
+        run: |
+          cd dist/er0s-motion-guide
+          if [ "$RUNNER_OS" = "Windows" ]; then EXE=er0s-motion-guide.exe; SC=sculta.exe; else EXE=er0s-motion-guide; SC=sculta; fi
+          "./$SC" --version
+          "./$EXE" --assets --vram-gb 6
+          "./$EXE" props-demo --renderer cpu --frames 6 --scale 0.25 --out renders/smoke.mp4
+          got=$(ffprobe -v error -count_frames -select_streams v:0 -show_entries stream=width,height,r_frame_rate,nb_read_frames -of csv=p=0 renders/smoke.mp4)
+          echo "$got"
+          test "$got" = "480,270,24/1,6"
+      - name: Archive package (Linux/macOS)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          case "$RUNNER_OS" in
+            Linux) platform=linux ;;
+            macOS) platform=macos ;;
+          esac
+          arch=$(uname -m)
+          tar -czf "er0s-motion-guide-${platform}-${arch}.tar.gz" -C dist er0s-motion-guide
+      - name: Archive package (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: Compress-Archive -Path dist/er0s-motion-guide -DestinationPath "er0s-motion-guide-windows-x86_64.zip"
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.os }}
+          path: |
+            er0s-motion-guide-*.tar.gz
+            er0s-motion-guide-*.zip
+
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksums
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --title "er0s-motion-guide $TAG" --generate-notes
+          fi

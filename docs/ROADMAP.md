@@ -6,10 +6,18 @@
 - **Lip-sync.** `src/lipsync.rs` legge un WAV PCM 8/16 bit o float 32, mono o stereo, e restituisce una bocca per fotogramma: apertura dall'RMS con attacco rapido e rilascio lento, larghezza dallo zero crossing. `assets/lipsync-demo.wav` muove `Pose::mouth` nella seconda inquadratura di `rig-demo`: a 3,47 s la bocca è aperta, a 3,73 s è chiusa.
 - **Interactive editor.** `er0s-motion-guide edit <film>` avvia un server locale (`src/editor.rs` piu `assets/editor.html`). La pagina elenca le inquadrature, ha il cursore del tempo, i tasti freccia, spazio per la riproduzione e un fotogramma vero per ogni momento (`/frame.png`). Su `spacetime-benchmark` un fotogramma a 270x480 con stile cosmic e `--ss 2` esce in 0,7 s.
 
+## Fatto il 16 dicembre 2026, seconda consegna
+
+- **Studio di montaggio multi traccia.** `src/edit.rs`, `src/editor.rs`, `assets/editor.html`: taglio entrata/uscita, riordino con frecce e trascinamento, divisione al cursore, duplicato, eliminazione, sottotitoli, tracce audio, timeline, salvataggio in `~/.cache/er0s-editor/<film>/edit.json` e render con `--edit`. Prova browser headless CDP desktop 1280x800 e mobile 390x844 senza errori HTTP o console; render `cafe-sketch --edit` 60 fotogrammi 320x180 con sottotitoli.
+- **Adattatore BoneDry.** `src/bonedry.rs` cerca `bonedry` accanto all'eseguibile, poi nel PATH, poi con `npx -y bonedry-3d`; `bonedry <script.bd>` converte in GLB e stampa il riepilogo; `src/glb.rs` legge animazioni glTF e campiona step/linear/nlerp; `src/project_film.rs` disegna un GLB animato esterno per personaggio. Prova con BoneDry 0.2.0 vero su `assets/biped-walk.bd`: 18 nodi, 16 ossa, animazione `walk` 0,50 s, 3240 triangoli.
+- **Regia a testo libero e voci sintetizzate.** `src/director.rs` converte un brief italiano o inglese in ProjectDocument v2 validato con `--direct`, `--project`, `--project-out`; `src/voice.rs` sintetizza voci deterministiche offline, WAV, SRT, profili di voce e bocche per personaggio. Prova: render diretto 180 fotogrammi 6,0 s con BoneDry, audio AAC 44100 mono, sottotitoli e griglia guardata a vista.
+- **Look volumetrico e grade cinematografico.** `src/post.wgsl` aggiunge raggi di luce screen-space con occlusione dalla profondita', bloom con alone largo, nebbia di profondita', spalla filmica, split tone e vignetta; nuovi flag `--godrays` e `--flat`. Prova: volumetrico contro piatto SSIM 0,9521, default contro piatto 0,9784, confronto affiancato guardato a vista.
+- **Distribuzione per chi non usa Rust.** `.github/workflows/release.yml` con permesso di scrittura solo sul job release, pacchetto con binario, Sculta, `assets/` e documenti, `install.sh` con verifica SHA-256, `docs/INSTALL.md`. Prova locale: pacchetto, smoke test `props-demo` 480x270 6 fotogrammi, render diretto 12 fotogrammi, installazione da archivio locale e `cafe-sketch` 6 fotogrammi.
+- **Rapporto beta onesto.** `docs/BETA.md` elenca i sei problemi, le prove misurate, i cancelli eseguiti, i limiti noti e i punti aperti: utenti esterni non ancora verificati, approvazione beta non concessa.
+
 ## Pianificato
 
-- Adattatore BoneDry per le animazioni.
-- Direzione a testo libero.
-- Voci registrate o sintetizzate, non solo il WAV di prova.
-- Montaggio multi traccia dentro l'editor (oggi si guarda e si salta, non si modifica).
-- Materia volumetrica per il film Spacetime: alpha nel motore oppure render headless da Blender 5.3, il cui ponte MCP e gia installato e ha disegnato un primo fotogramma.
+- Prova con utenti esterni non Rust e correzione degli attriti raccolti.
+- Tag `v0.5.0`, workflow di release verde su Linux, macOS e Windows e prova del pacchetto pubblicato.
+- Approvazione formale beta da parte di Ciro dopo la prova esterna.
+- Materia volumetrica vera per il film Spacetime: alpha nel motore oppure render headless da Blender 5.3, il cui ponte MCP e gia installato e ha disegnato un primo fotogramma.
