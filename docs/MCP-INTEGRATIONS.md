@@ -34,6 +34,18 @@ The server currently uses newline-delimited JSON-RPC over stdio. No HTTP listene
 
 Write tools are refused until the launcher sets `ER0S_MCP_ALLOW_WRITE=1`; read-only tools still work with the default environment. `render_film`, `export_usd` and `export_otio` accept `commercial: true`, which applies the CLI `--commercial` provenance gate and blocks assets whose commercial use is unknown or denied. Every path argument is resolved inside the directory where the server starts, so absolute paths outside it, `..` components and symlinks that leave the project are rejected. Child processes started by tools stop after `ER0S_MCP_TIMEOUT_S` seconds (default 300).
 
+## Streamable HTTP gateway (loopback + Bearer)
+
+The same registry is available over HTTP when explicitly enabled:
+
+```bash
+export ER0S_MCP_HTTP_TOKEN="$(openssl rand -hex 24)"   # at least 16 chars, never committed
+export ER0S_MCP_LOG="$HOME/.cache/er0s-mcp.jsonl"      # optional structured JSONL call log
+er0s-motion-guide --mcp-http 7789
+```
+
+`POST http://127.0.0.1:7789/mcp` accepts one JSON-RPC request or a batch, requires `Authorization: Bearer <token>`, caps request bodies at 1 MiB, sets 10 s socket timeouts and never binds outside loopback. The server exposes `tools/list`, `tools/call`, `resources/list`, `resources/templates/list`, `resources/read` (film facts as `er0s://film/<name>/facts` and Markdown guides such as `er0s://docs/shorts-soglia-9`), `logging/setLevel` and `ping`; notifications return `202 Accepted`, malformed JSON returns `-32700`. Every tool call and HTTP request is logged with timestamp, tool name, ok flag, argument keys (never values), duration and status to stderr and, when `ER0S_MCP_LOG` is set, to a JSONL file. Write tools still require `ER0S_MCP_ALLOW_WRITE=1`; `--mcp` over stdio remains the default local transport.
+
 ## OpenAI MCPFS
 
 MCPFS can expose multiple MCP servers as one read-only filesystem. It maps tools, resources and skills to files, and tool files can be invoked as commands. It supports local stdio servers and Streamable HTTP servers.
