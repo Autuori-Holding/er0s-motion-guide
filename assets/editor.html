@@ -45,18 +45,36 @@
   header .state.err { color: var(--warm); }
   header .time { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
   header .time b { color: var(--ink); font-weight: 600; }
+  header button.ctl { height: 24px; padding: 0 7px; font-size: 11px; }
+  select {
+    flex: 1;
+    min-width: 0;
+    background: #0a0e14;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    color: var(--ink);
+    font: inherit;
+    font-size: 11px;
+    padding: 3px 5px;
+  }
   main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
   .stage {
     position: relative;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
     place-items: center;
     min-height: 0;
+    overflow: hidden;
     padding: 14px;
     background: radial-gradient(1200px 600px at 50% 0%, #10151f 0%, #0a0c11 60%);
   }
   .stage img {
     max-width: 100%;
     max-height: 100%;
+    min-width: 0;
+    min-height: 0;
+    width: auto;
     height: auto;
     border: 1px solid var(--line);
     border-radius: 4px;
@@ -211,7 +229,8 @@
     header { flex-wrap: wrap; gap: 4px 12px; padding: 10px 14px; }
     header .time { margin-left: 0; width: 100%; }
     main { display: flex; flex-direction: column; }
-    .stage { min-height: 190px; height: 44vw; max-height: 300px; padding: 10px; }
+    .stage { min-height: 190px; height: clamp(190px, 44vw, 280px); max-height: none; padding: 10px; overflow: hidden; }
+    .stage img { max-height: calc(clamp(190px, 44vw, 280px) - 20px); width: auto; }
     aside { border-left: 0; border-top: 1px solid var(--line); overflow: visible; padding: 10px 12px; }
     footer { padding: 8px 12px 10px; }
     footer .row { flex-wrap: wrap; gap: 6px; }
@@ -230,6 +249,9 @@
 <header>
   <h1>er0s motion guide <span class="film" id="film">film</span></h1>
   <span class="state" id="state">studio</span>
+  <button class="ctl" id="undoBtn" title="Annulla (Ctrl+Z)" disabled>&#8630;</button>
+  <button class="ctl" id="redoBtn" title="Ripristina (Ctrl+Shift+Z)" disabled>&#8631;</button>
+  <span class="hint" id="historyHint"></span>
   <span class="time"><b id="tc">00:00.00</b> · frame <b id="frame">0</b> / <span id="last">0</span></span>
 </header>
 <main>
@@ -238,6 +260,12 @@
     <img id="still" alt="anteprima del fotogramma" src="">
   </div>
   <aside>
+    <h2>Progetti</h2>
+    <div class="row" style="margin-bottom:6px">
+      <select id="projectSelect" title="Progetti Project IR disponibili"></select>
+      <button class="mini primary" id="openProject" title="Apri il progetto selezionato">Apri</button>
+    </div>
+    <div class="hint" id="projectHint" style="margin-bottom:6px"></div>
     <h2>Inquadrature <span class="hint" id="shotSummary"></span></h2>
     <div id="shots"></div>
     <div class="row">
@@ -252,7 +280,7 @@
     <div id="audio"></div>
     <button class="mini" id="addAudio">+ Aggiungi traccia audio</button>
     <h2>Salvataggio</h2>
-    <div class="hint">
+    <div class="hint" id="persistHint">
       Il montaggio viene salvato in <code>~/.cache/er0s-editor/&lt;film&gt;/edit.json</code>.<br>
       Per renderizzarlo: <code>er0s-motion-guide &lt;film&gt; --edit &lt;file&gt; --out film.mp4</code>
     </div>
@@ -294,6 +322,12 @@
   const stateLabel = $("state");
   const playhead = $("playhead");
   const toast = $("toast");
+  const undoBtn = $("undoBtn");
+  const redoBtn = $("redoBtn");
+  const historyHint = $("historyHint");
+  const projectSelect = $("projectSelect");
+  const projectHint = $("projectHint");
+  const persistHint = $("persistHint");
 
   let fps = 30;
   let base = { shots: [], film: "", frames: 1 };
@@ -308,6 +342,9 @@
   let version = 0;
   let saveChain = Promise.resolve();
   let lastSent = "";
+  let canUndo = false;
+  let canRedo = false;
+  let versionCount = 0;
 
   const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
   const seconds = (f) => f / fps;
@@ -335,6 +372,46 @@
     stateLabel.className = "state " + (cls || "");
   }
 
+  function updateHistory() {
+    undoBtn.disabled = !canUndo;
+    redoBtn.disabled = !canRedo;
+    historyHint.textContent = "v" + versionCount + (canUndo ? " · annulla" : "") + (canRedo ? " · ripristina" : "");
+  }
+
+  async function historyAction(action, note) {
+    stop();
+    try {
+      const r = await fetch("/" + action, { method: "POST" });
+      const text = await r.text();
+      if (!r.ok) {
+        toastMsg(text, true);
+        return;
+      }
+      const data = JSON.parse(text);
+      if (data.edit) applyServerEdit(data);
+      if (note) toastMsg(note);
+    } catch (e) {
+      toastMsg("storia: " + e, true);
+    }
+  }
+
+  function applyServerEdit(data) {
+    edit = data.edit;
+    edit.subtitles = Array.isArray(edit.subtitles) ? edit.subtitles : [];
+    edit.audio = Array.isArray(edit.audio) ? edit.audio : [];
+    selected = clamp(selected, 0, edit.shots.length - 1);
+    version++;
+    cache.clear();
+    current = clamp(current, 0, frames() - 1);
+    if (typeof data.can_undo === "boolean") canUndo = data.can_undo;
+    if (typeof data.can_redo === "boolean") canRedo = data.can_redo;
+    if (typeof data.versions === "number") versionCount = data.versions;
+    updateHistory();
+    renderAll();
+    show(current, true);
+    setState("salvato", "ok");
+  }
+
   // Queue a POST of the current edit and resolve when the server owns it.
   function pushEdit(note) {
     version++;
@@ -360,6 +437,13 @@
           return;
         }
         if (body === lastSent) {
+          try {
+            const data = JSON.parse(text);
+            canUndo = !!data.can_undo;
+            canRedo = !!data.can_redo;
+            if (typeof data.versions === "number") versionCount = data.versions;
+            updateHistory();
+          } catch (_) {}
           setState("salvato", "ok");
           if (note) toastMsg(note);
         }
@@ -765,12 +849,28 @@
   $("end").onclick = () => { stop(); show(frames() - 1, true); };
   scrub.oninput = () => { stop(); show(Number(scrub.value)); };
   addEventListener("keydown", (e) => {
-    if (e.target && ["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
+    if (e.target && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
+    if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+      const k = e.key.toLowerCase();
+      if (k === "z") {
+        e.preventDefault();
+        historyAction(e.shiftKey ? "redo" : "undo", e.shiftKey ? "ripristinato" : "annullato");
+        return;
+      }
+      if (k === "y") {
+        e.preventDefault();
+        historyAction("redo", "ripristinato");
+        return;
+      }
+    }
     const d = e.shiftKey ? fps : 1;
     if (e.key === "ArrowLeft") { e.preventDefault(); step(-d); }
     else if (e.key === "ArrowRight") { e.preventDefault(); step(d); }
     else if (e.key === " ") { e.preventDefault(); play(); }
   });
+
+  undoBtn.onclick = () => historyAction("undo", "annullato");
+  redoBtn.onclick = () => historyAction("redo", "ripristinato");
 
   // Editing buttons.
   $("splitBtn").onclick = splitShot;
@@ -813,11 +913,58 @@
   Promise.all([
     fetch("/shots.json").then((r) => r.json()),
     fetch("/edit.json").then((r) => r.json()),
+    fetch("/history.json").then((r) => r.json()).catch(() => ({})),
+    fetch("/projects.json").then((r) => r.json()).catch(() => ({ projects: [] })),
   ])
-    .then(([shotsData, editData]) => {
+    .then(([shotsData, editData, historyData, projectsData]) => {
       base = shotsData;
       fps = base.fps || 30;
       sourceLengths = (base.shots || []).map((s) => s.length);
+      canUndo = !!historyData.can_undo;
+      canRedo = !!historyData.can_redo;
+      versionCount = Number(historyData.versions || 0);
+      updateHistory();
+      if (persistHint && base.persist) {
+        persistHint.innerHTML = "Montaggio salvato in <code>" + escapeHtml(base.persist) + "</code> (" +
+          (base.source === "project" ? "progetto esterno" : "film compilato") + ").<br>Versioni numerate accanto al file; " +
+          "per renderizzare: <code>er0s-motion-guide " + (base.source === "project" ? "--project " + escapeHtml(base.path) : escapeHtml(base.film)) +
+          " --edit " + escapeHtml(base.persist) + " --out film.mp4</code>";
+      }
+      const projects = (projectsData && Array.isArray(projectsData.projects)) ? projectsData.projects : [];
+      projectSelect.innerHTML = "";
+      if (!projects.length) {
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "Nessun progetto in examples/ o projects/";
+        projectSelect.appendChild(opt);
+        $("openProject").disabled = true;
+        projectHint.textContent = "Aggiungi un Project IR in examples/ o projects/.";
+      } else {
+        projects.forEach((p) => {
+          const opt = document.createElement("option");
+          opt.value = p.path;
+          opt.textContent = p.title + " · " + p.shots + " inq. · " + Number(p.duration_s).toFixed(1) + " s";
+          opt.selected = !!p.current;
+          projectSelect.appendChild(opt);
+        });
+        projectHint.textContent = base.source === "project" ? "Aperto: " + base.path : "Apri un Project IR esterno per montarlo.";
+        $("openProject").onclick = async () => {
+          const path = projectSelect.value;
+          if (!path) return;
+          try {
+            const r = await fetch("/open.json", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ project: path }),
+            });
+            const text = await r.text();
+            if (!r.ok) { toastMsg(text, true); return; }
+            location.reload();
+          } catch (e) {
+            toastMsg("apertura: " + e, true);
+          }
+        };
+      }
       edit = editData && Array.isArray(editData.shots) && editData.shots.length
         ? editData
         : {
