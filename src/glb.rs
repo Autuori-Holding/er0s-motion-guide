@@ -7,6 +7,15 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+/// Hard limits for untrusted GLB/glTF files.
+pub const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
+const MAX_BUFFERS: usize = 64;
+const MAX_NODES: usize = 10_000;
+const MAX_ACCESSOR_VALUES: usize = 4_000_000;
+const MAX_ANIMATIONS: usize = 256;
+const MAX_CHANNELS: usize = 10_000;
+const MAX_TRIANGLES: usize = 1_000_000;
+
 /// Column-major 4x4, like glTF.
 pub type Mat4 = [f64; 16];
 
@@ -182,7 +191,21 @@ impl Asset {
         if let Some(hit) = cache.lock().unwrap().get(path).cloned() {
             return Ok(hit);
         }
+        let meta = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?;
+        if !meta.is_file() {
+            return Err(format!("{path}: not a regular file"));
+        }
+        if meta.len() > MAX_ASSET_BYTES as u64 {
+            return Err(format!(
+                "{path}: file exceeds the {MAX_ASSET_BYTES}-byte asset limit"
+            ));
+        }
         let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+        if bytes.len() > MAX_ASSET_BYTES {
+            return Err(format!(
+                "{path}: file exceeds the {MAX_ASSET_BYTES}-byte asset limit"
+            ));
+        }
         let asset = Arc::new(Asset::parse(&bytes)?);
         cache
             .lock()
@@ -192,23 +215,41 @@ impl Asset {
     }
 
     pub fn parse(bytes: &[u8]) -> Result<Asset, String> {
+        if bytes.len() > MAX_ASSET_BYTES {
+            return Err(format!(
+                "file exceeds the {MAX_ASSET_BYTES}-byte asset limit"
+            ));
+        }
         let (doc, bin) = container(bytes)?;
         let mut buffers = Vec::new();
-        for b in doc
+        let mut total_buffer_bytes = 0usize;
+        let buffer_defs = doc
             .get("buffers")
             .and_then(|x| x.as_array())
             .cloned()
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        if buffer_defs.len() > MAX_BUFFERS {
+            return Err(format!("too many buffers ({})", buffer_defs.len()));
+        }
+        for b in buffer_defs {
             let uri = b.get("uri").and_then(|x| x.as_str()).unwrap_or("");
-            if uri.is_empty() {
-                buffers.push(bin.clone());
+            let data = if uri.is_empty() {
+                bin.clone()
             } else if let Some(rest) = uri.strip_prefix("data:") {
                 let data = rest.split_once(',').map(|(_, d)| d).unwrap_or("");
-                buffers.push(b64(data));
+                b64(data)
             } else {
                 return Err(format!("external buffer not supported: {uri}"));
+            };
+            total_buffer_bytes = total_buffer_bytes
+                .checked_add(data.len())
+                .ok_or("buffer size overflow")?;
+            if total_buffer_bytes > MAX_ASSET_BYTES {
+                return Err(format!(
+                    "buffers exceed the {MAX_ASSET_BYTES}-byte asset limit"
+                ));
             }
+            buffers.push(data);
         }
         let mut views = Vec::new();
         for view in doc
@@ -278,12 +319,15 @@ impl Asset {
 
     fn read_nodes(&self, doc: &Value) -> Result<Vec<Node>, String> {
         let mut out = Vec::new();
-        for n in doc
+        let nodes = doc
             .get("nodes")
             .and_then(|x| x.as_array())
             .cloned()
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        if nodes.len() > MAX_NODES {
+            return Err(format!("too many nodes ({})", nodes.len()));
+        }
+        for n in nodes {
             let t = arr(&n["translation"]);
             let q = arr(&n["rotation"]);
             let s = arr(&n["scale"]);
@@ -331,6 +375,11 @@ impl Asset {
                 matrix,
             });
         }
+        for n in &out {
+            if n.children.iter().any(|c| *c >= out.len()) {
+                return Err("node child index out of range".into());
+            }
+        }
         Ok(out)
     }
 
@@ -353,21 +402,27 @@ impl Asset {
 
     fn read_meshes(&self, doc: &Value) -> Result<Vec<Mesh>, String> {
         let mut out = Vec::new();
-        for m in doc
+        let meshes = doc
             .get("meshes")
             .and_then(|x| x.as_array())
             .cloned()
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        if meshes.len() > MAX_NODES {
+            return Err(format!("too many meshes ({})", meshes.len()));
+        }
+        for m in meshes {
             let mut mesh = Mesh {
                 primitives: Vec::new(),
             };
-            for p in m
+            let prims = m
                 .get("primitives")
                 .and_then(|x| x.as_array())
                 .cloned()
-                .unwrap_or_default()
-            {
+                .unwrap_or_default();
+            if prims.len() > 1024 {
+                return Err(format!("mesh has too many primitives ({})", prims.len()));
+            }
+            for p in prims {
                 let attrs = p.get("attributes").cloned().unwrap_or(Value::Null);
                 let count = attrs
                     .get("POSITION")
@@ -421,12 +476,15 @@ impl Asset {
 
     fn read_skins(&self, doc: &Value) -> Result<Vec<Skin>, String> {
         let mut out = Vec::new();
-        for s in doc
+        let skins = doc
             .get("skins")
             .and_then(|x| x.as_array())
             .cloned()
-            .unwrap_or_default()
-        {
+            .unwrap_or_default();
+        if skins.len() > 1024 {
+            return Err(format!("too many skins ({})", skins.len()));
+        }
+        for s in skins {
             let joints = s
                 .get("joints")
                 .and_then(|x| x.as_array())
@@ -437,13 +495,19 @@ impl Asset {
                         .collect::<Vec<usize>>()
                 })
                 .unwrap_or_default();
+            if joints.len() > 2048 {
+                return Err(format!("skin has too many joints ({})", joints.len()));
+            }
+            if joints.iter().any(|j| *j >= self.nodes.len()) {
+                return Err("skin joint index out of range".into());
+            }
             let ibm = match idx(&s, "inverseBindMatrices") {
                 Some(i) => self
                     .read(i)?
-                    .chunks(16)
+                    .chunks_exact(16)
                     .map(|c| {
                         let mut m = IDENTITY;
-                        m.copy_from_slice(&c[..16]);
+                        m.copy_from_slice(c);
                         m
                     })
                     .collect(),
@@ -460,26 +524,33 @@ impl Asset {
 
     fn read_animations(&self, doc: &Value) -> Result<Vec<Animation>, String> {
         let mut out = Vec::new();
-        for (ai, a) in doc
+        let animations = doc
             .get("animations")
             .and_then(|x| x.as_array())
             .cloned()
-            .unwrap_or_default()
-            .iter()
-            .enumerate()
-        {
+            .unwrap_or_default();
+        if animations.len() > MAX_ANIMATIONS {
+            return Err(format!("too many animations ({})", animations.len()));
+        }
+        for (ai, a) in animations.iter().enumerate() {
             let samplers = a
                 .get("samplers")
                 .and_then(|x| x.as_array())
                 .cloned()
                 .unwrap_or_default();
             let mut channels = Vec::new();
-            for ch in a
+            let channel_defs = a
                 .get("channels")
                 .and_then(|x| x.as_array())
                 .cloned()
-                .unwrap_or_default()
-            {
+                .unwrap_or_default();
+            if channel_defs.len() > MAX_CHANNELS {
+                return Err(format!(
+                    "animation {ai} has too many channels ({})",
+                    channel_defs.len()
+                ));
+            }
+            for ch in channel_defs {
                 let Some(si) = idx(&ch, "sampler") else {
                     continue;
                 };
@@ -490,6 +561,9 @@ impl Asset {
                 let Some(node) = idx(&target, "node") else {
                     continue;
                 };
+                if node >= self.nodes.len() {
+                    return Err("animation target node out of range".into());
+                }
                 let path = target
                     .get("path")
                     .and_then(|x| x.as_str())
@@ -542,24 +616,50 @@ impl Asset {
             .buffers
             .get(buffer)
             .ok_or(format!("buffer {buffer} missing"))?;
-        let unit = match acc.ctype {
+        if acc.count > MAX_ACCESSOR_VALUES {
+            return Err(format!(
+                "accessor {index} count {} exceeds limit",
+                acc.count
+            ));
+        }
+        let values = acc
+            .count
+            .checked_mul(acc.comps)
+            .ok_or(format!("accessor {index} value count overflow"))?;
+        if values > MAX_ACCESSOR_VALUES {
+            return Err(format!("accessor {index} has too many values ({values})"));
+        }
+        let unit: usize = match acc.ctype {
             5120 | 5121 => 1,
             5122 | 5123 => 2,
             5125 | 5126 => 4,
             _ => return Err(format!("component type {} not supported", acc.ctype)),
         };
-        let elem = unit * acc.comps;
+        let elem = unit
+            .checked_mul(acc.comps)
+            .ok_or(format!("accessor {index} element size overflow"))?;
+        if stride > 0 && stride < elem {
+            return Err(format!("accessor {index} stride smaller than element"));
+        }
         let step = if stride > 0 { stride } else { elem };
-        let start = offset + acc.offset;
+        let start = offset
+            .checked_add(acc.offset)
+            .ok_or(format!("accessor {index} offset overflow"))?;
         let need = if acc.count == 0 {
             0
         } else {
-            (acc.count - 1) * step + elem
+            (acc.count - 1)
+                .checked_mul(step)
+                .and_then(|v| v.checked_add(elem))
+                .ok_or(format!("accessor {index} size overflow"))?
         };
-        if start + need > data.len() {
+        let end = start
+            .checked_add(need)
+            .ok_or(format!("accessor {index} range overflow"))?;
+        if end > data.len() {
             return Err(format!("accessor {index} runs past its buffer"));
         }
-        let mut out = Vec::with_capacity(acc.count * acc.comps);
+        let mut out = Vec::with_capacity(values);
         for i in 0..acc.count {
             let base = start + i * step;
             for c in 0..acc.comps {
@@ -727,15 +827,21 @@ impl Asset {
                     if tri.len() < 3 {
                         continue;
                     }
+                    if out.len() >= MAX_TRIANGLES {
+                        break;
+                    }
                     let mut pts = [O; 3];
                     for (k, vi) in tri.iter().enumerate() {
                         let vi = *vi as usize;
                         let Some(pos) = p.positions.get(vi) else {
                             continue;
                         };
+                        let (Some(jrow), Some(wrow)) = (p.joints.get(vi), p.weights.get(vi)) else {
+                            continue;
+                        };
                         let mut acc = O;
                         let mut sum = 0.0;
-                        for (j, w) in p.joints[vi].iter().zip(p.weights[vi].iter()) {
+                        for (j, w) in jrow.iter().zip(wrow.iter()) {
                             let w = *w as f64;
                             if w <= 0.0 {
                                 continue;
@@ -846,45 +952,48 @@ pub fn euler(rx: f64, ry: f64, rz: f64) -> [f64; 4] {
 }
 
 fn container(bytes: &[u8]) -> Result<(Value, Vec<u8>), String> {
+    if bytes.len() > MAX_ASSET_BYTES {
+        return Err(format!("GLB exceeds the {MAX_ASSET_BYTES}-byte limit"));
+    }
     if bytes.len() >= 4 && &bytes[0..4] == b"glTF" {
+        if bytes.len() < 20 {
+            return Err("truncated GLB".into());
+        }
         let len = u32::from_le_bytes([bytes[8], bytes[9], bytes[10], bytes[11]]) as usize;
         if bytes.len() < len || len < 20 {
             return Err("truncated GLB".into());
         }
-        let mut at = 12;
+        let mut at = 12usize;
         let mut doc = Value::Null;
         let mut bin = Vec::new();
-        while at + 8 <= len {
+        while at.checked_add(8).is_some_and(|end| end <= len) {
             let clen = u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]])
                 as usize;
             let kind =
                 u32::from_le_bytes([bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]]);
             let body = at + 8;
-            if body + clen > bytes.len() {
+            let end = body.checked_add(clen).ok_or("GLB chunk length overflow")?;
+            if end > bytes.len() || end > len {
                 return Err("GLB chunk past the file".into());
             }
             match kind {
                 0x4E4F534A => {
-                    doc = serde_json::from_slice(&bytes[body..body + clen])
+                    doc = serde_json::from_slice(&bytes[body..end])
                         .map_err(|e| format!("GLB JSON: {e}"))?
                 }
-                0x004E4942 => bin = bytes[body..body + clen].to_vec(),
+                0x004E4942 => bin = bytes[body..end].to_vec(),
                 _ => {}
             }
-            at = body + clen;
+            at = end;
         }
         if doc.is_null() {
-            return Err("GLB without a JSON chunk".into());
+            return Err("GLB without JSON chunk".into());
         }
-        Ok((doc, bin))
-    } else {
-        let doc: Value = serde_json::from_slice(bytes).map_err(|e| format!("glTF JSON: {e}"))?;
-        Ok((doc, Vec::new()))
+        return Ok((doc, bin));
     }
+    Err("not a GLB container".into())
 }
 
-/// Draw a skinned glTF/GLB at `t`, bending the bones by `rotations`
-/// (XYZ Euler radians per joint). Colour 0 keeps the material colour.
 pub fn draw(
     scene: &mut crate::scene::Scene,
     t: Frame,
@@ -1042,5 +1151,65 @@ mod tests {
         let twice = mul(&m, &m);
         let p = apply(&twice, v(1.0, 0.0, 0.0));
         assert!((p.x + 1.0).abs() < 1e-9, "{p:?}");
+    }
+
+    fn glb_from_json(json: &str, bin: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        for (kind, data, pad) in [
+            (*b"JSON", json.as_bytes().to_vec(), b' '),
+            (*b"BIN\0", bin.to_vec(), 0),
+        ] {
+            let mut padded = data;
+            while !padded.len().is_multiple_of(4) {
+                padded.push(pad);
+            }
+            body.extend_from_slice(&(padded.len() as u32).to_le_bytes());
+            body.extend_from_slice(&kind);
+            body.extend_from_slice(&padded);
+        }
+        let mut glb = Vec::new();
+        glb.extend_from_slice(b"glTF");
+        glb.extend_from_slice(&2u32.to_le_bytes());
+        glb.extend_from_slice(&((12 + body.len()) as u32).to_le_bytes());
+        glb.extend_from_slice(&body);
+        glb
+    }
+
+    #[test]
+    fn hostile_counts_and_sizes_are_rejected() {
+        let huge = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+            "accessors": [{
+                "bufferView": 0,
+                "componentType": 5126,
+                "count": 2000000000u64,
+                "type": "VEC3"
+            }],
+            "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 36}],
+            "buffers": [{"byteLength": 36}]
+        });
+        let glb = glb_from_json(&huge.to_string(), &[0u8; 36]);
+        let err = Asset::parse(&glb).err().expect("huge accessor must fail");
+        assert!(err.contains("exceeds limit"), "{err}");
+        let truncated = glb_from_json("{}", &[]);
+        let bad_len = &truncated[..8];
+        assert!(Asset::parse(bad_len).is_err());
+        let mut cut = truncated.clone();
+        let len = cut.len() as u32;
+        cut[8..12].copy_from_slice(&(len + 100).to_le_bytes());
+        assert!(Asset::parse(&cut).is_err());
+        let path = "target/glb-size-limit-test.glb";
+        let _ = std::fs::remove_file(path);
+        let f = std::fs::File::create(path).unwrap();
+        f.set_len((MAX_ASSET_BYTES + 1) as u64).unwrap();
+        let err = Asset::load_cached(path)
+            .err()
+            .expect("oversized file must fail");
+        assert!(err.contains("asset limit"), "{err}");
+        let _ = std::fs::remove_file(path);
     }
 }

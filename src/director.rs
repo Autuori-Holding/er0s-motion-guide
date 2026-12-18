@@ -633,6 +633,7 @@ pub fn parse_brief(text: &str) -> Result<ProjectDocument, String> {
         width: 1280,
         height: 720,
         seed: 20261216,
+        environment: "cafe".to_string(),
         assets: Vec::new(),
         characters: cast.chars,
         shots,

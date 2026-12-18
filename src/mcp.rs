@@ -2,6 +2,208 @@
 #![allow(unused_imports)]
 
 use crate::*;
+use std::io::Read;
+use std::path::{Component, Path as StdPath, PathBuf};
+use std::process::{ExitStatus, Stdio};
+use std::time::{Duration, Instant};
+
+const DEFAULT_MCP_TIMEOUT_S: u64 = 300;
+
+fn write_allowed() -> bool {
+    matches!(
+        env::var("ER0S_MCP_ALLOW_WRITE").ok().as_deref(),
+        Some("1" | "true" | "TRUE" | "yes" | "YES")
+    )
+}
+
+fn needs_write_permission(name: &str, args: &serde_json::Value) -> bool {
+    match name {
+        "build_assets" | "render_film" | "reproduce" | "from_ir" | "export_usd" | "export_otio" => {
+            true
+        }
+        "ingest_video" => {
+            let dry_run = args
+                .get("dry_run")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let writes_extras = args
+                .get("storyboard")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+                || args
+                    .get("storyboard_dir")
+                    .and_then(|v| v.as_str())
+                    .is_some()
+                || args.get("video_md").and_then(|v| v.as_str()).is_some();
+            !dry_run || writes_extras
+        }
+        "compile_take" => args.get("out").and_then(|v| v.as_str()).is_some(),
+        _ => false,
+    }
+}
+
+fn check_write_permission(
+    name: &str,
+    args: &serde_json::Value,
+    allowed: bool,
+) -> Result<(), String> {
+    if needs_write_permission(name, args) && !allowed {
+        return Err(format!(
+            "tool '{name}' can write files or start renders: set ER0S_MCP_ALLOW_WRITE=1 to allow it"
+        ));
+    }
+    Ok(())
+}
+
+fn sandbox_root() -> Result<PathBuf, String> {
+    env::current_dir()
+        .map_err(|e| format!("could not read workspace directory: {e}"))?
+        .canonicalize()
+        .map_err(|e| format!("could not resolve workspace directory: {e}"))
+}
+
+/// Resolve a tool path inside the workspace root. Absolute paths are accepted
+/// only when they stay inside the root, `..` is refused, and symlinks are
+/// followed before the containment check so they cannot escape the workspace.
+fn resolve_in_root(root: &StdPath, raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.contains('\0') {
+        return Err("path must not be empty".into());
+    }
+    let rel = StdPath::new(raw);
+    if rel.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!("path '{raw}' escapes the workspace sandbox"));
+    }
+    let joined = if rel.is_absolute() {
+        rel.to_path_buf()
+    } else {
+        root.join(rel)
+    };
+    if joined.exists() {
+        let canon = joined
+            .canonicalize()
+            .map_err(|e| format!("path '{raw}': {e}"))?;
+        if !canon.starts_with(root) {
+            return Err(format!("path '{raw}' escapes the workspace sandbox"));
+        }
+        return Ok(canon);
+    }
+    // Non-existing target (usually a write): resolve the nearest existing
+    // ancestor, check it, then reattach the remaining normal components.
+    let mut cursor = joined.clone();
+    let mut tail: Vec<std::ffi::OsString> = Vec::new();
+    loop {
+        if let Ok(md) = cursor.symlink_metadata() {
+            if md.file_type().is_symlink() && !cursor.exists() {
+                return Err(format!("path '{raw}' follows a broken symlink"));
+            }
+        }
+        if cursor.exists() {
+            break;
+        }
+        let Some(name) = cursor.file_name() else {
+            return Err(format!("path '{raw}' escapes the workspace sandbox"));
+        };
+        tail.push(name.to_os_string());
+        cursor = cursor
+            .parent()
+            .ok_or_else(|| format!("path '{raw}' escapes the workspace sandbox"))?
+            .to_path_buf();
+    }
+    let canon = cursor
+        .canonicalize()
+        .map_err(|e| format!("path '{raw}': {e}"))?;
+    if !canon.starts_with(root) {
+        return Err(format!("path '{raw}' escapes the workspace sandbox"));
+    }
+    let mut out = canon;
+    for part in tail.into_iter().rev() {
+        out.push(part);
+    }
+    if let Ok(md) = out.symlink_metadata() {
+        if md.file_type().is_symlink() {
+            return Err(format!("path '{raw}' follows a symlink"));
+        }
+    }
+    Ok(out)
+}
+
+fn path_text(path: &StdPath) -> Result<String, String> {
+    path.to_str()
+        .map(|s| s.to_string())
+        .ok_or_else(|| "path is not valid UTF-8".to_string())
+}
+
+fn mcp_timeout() -> Duration {
+    let secs = env::var("ER0S_MCP_TIMEOUT_S")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|v| (1..=3600).contains(v))
+        .unwrap_or(DEFAULT_MCP_TIMEOUT_S);
+    Duration::from_secs(secs)
+}
+
+#[cfg(unix)]
+fn configure_process_group(cmd: &mut Command) {
+    use std::os::unix::process::CommandExt;
+    cmd.process_group(0);
+}
+
+#[cfg(not(unix))]
+fn configure_process_group(_cmd: &mut Command) {}
+
+#[cfg(unix)]
+unsafe extern "C" {
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// The child runs as its own process-group leader, so a negative pid reaches
+/// ffmpeg and other grandchildren too.
+fn kill_child_tree(child: &mut std::process::Child) {
+    #[cfg(unix)]
+    unsafe {
+        kill(-(child.id() as i32), 9);
+    }
+    let _ = child.kill();
+}
+
+fn run_child_timeout(
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> Result<(ExitStatus, Vec<u8>, Vec<u8>), String> {
+    let out_thread = child.stdout.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let err_thread = child.stderr.take().map(|mut pipe| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                let stdout = out_thread.and_then(|h| h.join().ok()).unwrap_or_default();
+                let stderr = err_thread.and_then(|h| h.join().ok()).unwrap_or_default();
+                return Ok((status, stdout, stderr));
+            }
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    kill_child_tree(&mut child);
+                    let _ = child.wait();
+                    return Err(format!("command timed out after {}s", timeout.as_secs()));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("could not wait for child: {e}")),
+        }
+    }
+}
 
 pub(crate) fn mcp_tools() -> serde_json::Value {
     use serde_json::json;
@@ -35,17 +237,31 @@ pub(crate) fn mcp_tools() -> serde_json::Value {
 pub(crate) type FilmList = [(&'static str, film::Film)];
 
 pub(crate) fn spawn_self_text(args: &[String]) -> Result<String, String> {
+    spawn_self_text_timeout(args, mcp_timeout())
+}
+
+pub(crate) fn spawn_self_text_timeout(
+    args: &[String],
+    timeout: Duration,
+) -> Result<String, String> {
     let exe = env::current_exe().map_err(|e| e.to_string())?;
-    let out = Command::new(exe)
+    let mut command = Command::new(exe);
+    command
         .args(args)
-        .output()
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    configure_process_group(&mut command);
+    let child = command
+        .spawn()
         .map_err(|e| format!("could not run self: {e}"))?;
+    let (status, stdout, stderr) = run_child_timeout(child, timeout)?;
     let mut text = format!(
         "exit={}\n{}",
-        out.status.code().unwrap_or(-1),
-        String::from_utf8_lossy(&out.stdout)
+        status.code().unwrap_or(-1),
+        String::from_utf8_lossy(&stdout)
     );
-    text.push_str(&String::from_utf8_lossy(&out.stderr));
+    text.push_str(&String::from_utf8_lossy(&stderr));
     if text.chars().count() > 8000 {
         text = text.chars().take(8000).collect();
         text += "\n[truncated]";
@@ -65,6 +281,8 @@ pub(crate) fn mcp_call(
     args: &serde_json::Value,
     all: &FilmList,
 ) -> Result<String, String> {
+    check_write_permission(name, args, write_allowed())?;
+    let root = sandbox_root()?;
     match name {
         "list_films" => Ok(all.iter().map(|(n, _)| *n).collect::<Vec<_>>().join("\n")),
         "describe_film" => {
@@ -134,10 +352,11 @@ pub(crate) fn mcp_call(
             Ok(compare_json(an, fa, &xa, bn, fb, &xb))
         }
         "ingest_video" => {
-            let video = args
+            let raw_video = args
                 .get("video")
                 .and_then(|v| v.as_str())
                 .ok_or("ingest_video needs video (string)")?;
+            let video = path_text(&resolve_in_root(&root, raw_video)?)?;
             let threshold = args
                 .get("threshold")
                 .and_then(|v| v.as_f64())
@@ -145,33 +364,38 @@ pub(crate) fn mcp_call(
             if !(0.05..=0.95).contains(&threshold) {
                 return Err("threshold must be from 0.05 to 0.95".into());
             }
-            let opts = IngestOpts {
-                name: args.get("name").and_then(|v| v.as_str()),
-                threshold,
-                dry_run: args
-                    .get("dry_run")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                storyboard: args
-                    .get("storyboard")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false),
-                storyboard_dir: args.get("storyboard_dir").and_then(|v| v.as_str()),
-                tiles: None,
-                video_md: args.get("video_md").and_then(|v| v.as_str()),
-            };
-            let (report, path) = ingest_video_opts(video, &opts)?;
-            if path.is_empty() {
-                Ok(format!("{report}\nDry run: template not written."))
-            } else {
-                Ok(format!("{report}\nTemplate: {path}"))
+            let mut argv = vec![
+                "--ingest".to_string(),
+                video,
+                "--scene-threshold".to_string(),
+                threshold.to_string(),
+            ];
+            if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
+                argv.push("--as".to_string());
+                argv.push(name.to_string());
             }
+            if args.get("dry_run").and_then(|v| v.as_bool()) == Some(true) {
+                argv.push("--dry-run".to_string());
+            }
+            if args.get("storyboard").and_then(|v| v.as_bool()) == Some(true) {
+                argv.push("--storyboard".to_string());
+            }
+            if let Some(dir) = args.get("storyboard_dir").and_then(|v| v.as_str()) {
+                argv.push("--storyboard-dir".to_string());
+                argv.push(path_text(&resolve_in_root(&root, dir)?)?);
+            }
+            if let Some(md) = args.get("video_md").and_then(|v| v.as_str()) {
+                argv.push("--video-md".to_string());
+                argv.push(path_text(&resolve_in_root(&root, md)?)?);
+            }
+            spawn_self_text(&argv)
         }
         "reproduce" => {
-            let video = args
+            let raw_video = args
                 .get("video")
                 .and_then(|v| v.as_str())
                 .ok_or("reproduce needs video (string)")?;
+            let video = path_text(&resolve_in_root(&root, raw_video)?)?;
             let threshold = args
                 .get("threshold")
                 .and_then(|v| v.as_f64())
@@ -179,23 +403,31 @@ pub(crate) fn mcp_call(
             if !(0.05..=0.95).contains(&threshold) {
                 return Err("threshold must be from 0.05 to 0.95".into());
             }
-            let rounds = args.get("rounds").and_then(|v| v.as_u64()).unwrap_or(3) as u32;
+            let rounds = args.get("rounds").and_then(|v| v.as_u64()).unwrap_or(3);
             if !(1..=5).contains(&rounds) {
                 return Err("rounds must be from 1 to 5".into());
             }
-            reproduce_video(
+            let mut argv = vec![
+                "--reproduce".to_string(),
                 video,
-                args.get("name").and_then(|v| v.as_str()),
-                threshold,
-                rounds,
-            )
+                "--scene-threshold".to_string(),
+                threshold.to_string(),
+                "--rounds".to_string(),
+                rounds.to_string(),
+            ];
+            if let Some(name) = args.get("name").and_then(|v| v.as_str()) {
+                argv.push("--as".to_string());
+                argv.push(name.to_string());
+            }
+            spawn_self_text(&argv)
         }
         "from_ir" => {
-            let ir_file = args
+            let raw_ir = args
                 .get("ir")
                 .and_then(|v| v.as_str())
                 .ok_or("from_ir needs ir (string)")?;
-            let path = write_template_from_ir(ir_file, args.get("name").and_then(|v| v.as_str()))?;
+            let ir_file = path_text(&resolve_in_root(&root, raw_ir)?)?;
+            let path = write_template_from_ir(&ir_file, args.get("name").and_then(|v| v.as_str()))?;
             Ok(format!("Template: {path}"))
         }
         "check" => spawn_self_text(&["--check".to_string()]),
@@ -221,12 +453,15 @@ pub(crate) fn mcp_call(
                 ("aspect", "--aspect"),
                 ("depth_curve", "--depth-curve"),
                 ("depth_range", "--depth-range"),
-                ("out", "--out"),
             ] {
                 if let Some(s) = args.get(key).and_then(|v| v.as_str()) {
                     argv.push(flag.to_string());
                     argv.push(s.to_string());
                 }
+            }
+            if let Some(out) = args.get("out").and_then(|v| v.as_str()) {
+                argv.push("--out".to_string());
+                argv.push(path_text(&resolve_in_root(&root, out)?)?);
             }
             if args.get("pack").and_then(|v| v.as_bool()) == Some(true) {
                 argv.push("--pack".to_string());
@@ -249,14 +484,15 @@ pub(crate) fn mcp_call(
                 .and_then(|v| v.as_str())
                 .ok_or("export_usd needs film (string)")?;
             find_film(all, fname)?;
-            let path = args
+            let raw_path = args
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or("export_usd needs path (string)")?;
+            let path = path_text(&resolve_in_root(&root, raw_path)?)?;
             let mut argv = vec![
                 fname.to_string(),
                 "--usd".to_string(),
-                path.to_string(),
+                path,
                 "--info".to_string(),
             ];
             if let Some(n) = args.get("shot").and_then(|v| v.as_u64()) {
@@ -271,14 +507,15 @@ pub(crate) fn mcp_call(
                 .and_then(|v| v.as_str())
                 .ok_or("export_otio needs film (string)")?;
             find_film(all, fname)?;
-            let path = args
+            let raw_path = args
                 .get("path")
                 .and_then(|v| v.as_str())
                 .ok_or("export_otio needs path (string)")?;
+            let path = path_text(&resolve_in_root(&root, raw_path)?)?;
             spawn_self_text(&[
                 fname.to_string(),
                 "--otio".to_string(),
-                path.to_string(),
+                path,
                 "--info".to_string(),
             ])
         }
@@ -294,16 +531,18 @@ pub(crate) fn mcp_call(
                     .unwrap_or("0,0,0,0"),
             )?;
             let take = motion3::compile_take(spec, rig, placement)?;
-            if let Some(path) = args.get("out").and_then(|v| v.as_str()) {
-                if let Some(dir) = Path::new(path).parent() {
+            if let Some(raw_path) = args.get("out").and_then(|v| v.as_str()) {
+                let path = resolve_in_root(&root, raw_path)?;
+                if let Some(dir) = path.parent() {
                     if !dir.as_os_str().is_empty() {
                         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
                     }
                 }
                 let body = serde_json::to_string_pretty(&take).map_err(|e| e.to_string())?;
-                fs::write(path, format!("{body}\n")).map_err(|e| e.to_string())?;
+                fs::write(&path, format!("{body}\n")).map_err(|e| e.to_string())?;
+                let shown = path_text(&path)?;
                 Ok(format!(
-                    "Take: {path} ({} frames, {} bones, rig {rig})",
+                    "Take: {shown} ({} frames, {} bones, rig {rig})",
                     take["frameCount"].as_u64().unwrap_or(0),
                     take["bones"].as_array().map(|a| a.len()).unwrap_or(0)
                 ))
@@ -380,4 +619,118 @@ pub(crate) fn run_mcp(all: Vec<(&'static str, film::Film)>) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_tools_need_explicit_permission() {
+        let args = serde_json::json!({"film": "starter"});
+        assert!(!needs_write_permission("describe_film", &args));
+        assert!(!needs_write_permission("check", &args));
+        for tool in [
+            "render_film",
+            "build_assets",
+            "export_usd",
+            "export_otio",
+            "reproduce",
+            "from_ir",
+        ] {
+            assert!(needs_write_permission(tool, &args), "{tool}");
+            assert!(
+                check_write_permission(tool, &args, false)
+                    .unwrap_err()
+                    .contains("ER0S_MCP_ALLOW_WRITE"),
+                "{tool}"
+            );
+            assert!(check_write_permission(tool, &args, true).is_ok());
+        }
+        let dry = serde_json::json!({"video": "a.mp4", "dry_run": true});
+        assert!(!needs_write_permission("ingest_video", &dry));
+        let dry_md = serde_json::json!({"video": "a.mp4", "dry_run": true, "video_md": "v.md"});
+        assert!(needs_write_permission("ingest_video", &dry_md));
+        let ingest = serde_json::json!({"video": "a.mp4"});
+        assert!(needs_write_permission("ingest_video", &ingest));
+        let take = serde_json::json!({"spec": {}});
+        assert!(!needs_write_permission("compile_take", &take));
+        let take_out = serde_json::json!({"spec": {}, "out": "take.json"});
+        assert!(needs_write_permission("compile_take", &take_out));
+    }
+
+    #[test]
+    fn paths_are_confined_to_the_workspace() {
+        let root = env::current_dir()
+            .unwrap()
+            .join("target")
+            .join(format!("mcp-sandbox-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        fs::write(root.join("ok.txt"), b"hi").unwrap();
+        assert_eq!(
+            resolve_in_root(&root, "ok.txt").unwrap(),
+            root.join("ok.txt")
+        );
+        assert_eq!(
+            resolve_in_root(&root, "sub/new/take.json").unwrap(),
+            root.join("sub/new/take.json")
+        );
+        assert_eq!(
+            resolve_in_root(&root, root.join("new.png").to_str().unwrap()).unwrap(),
+            root.join("new.png")
+        );
+        for bad in [
+            "../escape.txt",
+            "sub/../../escape.txt",
+            "/etc/passwd",
+            root.join("..").join("escape.txt").to_str().unwrap(),
+            "",
+        ] {
+            assert!(resolve_in_root(&root, bad).is_err(), "{bad}");
+        }
+        #[cfg(unix)]
+        {
+            let outside = root.parent().unwrap().join("mcp-outside-test.txt");
+            let _ = fs::write(&outside, b"outside");
+            let link = root.join("link.txt");
+            std::os::unix::fs::symlink(&outside, &link).unwrap();
+            assert!(resolve_in_root(&root, "link.txt").is_err());
+            let dir_link = root.join("dirlink");
+            std::os::unix::fs::symlink(outside.parent().unwrap(), &dir_link).unwrap();
+            assert!(resolve_in_root(&root, "dirlink/new.txt").is_err());
+            let broken = root.join("broken.txt");
+            std::os::unix::fs::symlink(root.join("missing-target"), &broken).unwrap();
+            assert!(resolve_in_root(&root, "broken.txt").is_err());
+            let _ = fs::remove_file(&outside);
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn subprocess_timeout_kills_and_returns_an_error() {
+        let child = Command::new("sh")
+            .args(["-c", "sleep 5"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let start = Instant::now();
+        let err = run_child_timeout(child, Duration::from_millis(80)).unwrap_err();
+        assert!(err.contains("timed out"), "{err}");
+        assert!(start.elapsed() < Duration::from_secs(3));
+        let child = Command::new("sh")
+            .args(["-c", "printf hi"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (status, out, _) = run_child_timeout(child, Duration::from_secs(5)).unwrap();
+        assert!(status.success());
+        assert_eq!(out, b"hi");
+    }
 }

@@ -31,6 +31,8 @@ It advertises fourteen tools:
 
 The server currently uses newline-delimited JSON-RPC over stdio. No HTTP listener is opened by EROS Motion. This keeps local process launch explicit and avoids exposing a network endpoint by default.
 
+Write tools are refused until the launcher sets `ER0S_MCP_ALLOW_WRITE=1`; read-only tools still work with the default environment. Every path argument is resolved inside the directory where the server starts, so absolute paths outside it, `..` components and symlinks that leave the project are rejected. Child processes started by tools stop after `ER0S_MCP_TIMEOUT_S` seconds (default 300).
+
 ## OpenAI MCPFS
 
 MCPFS can expose multiple MCP servers as one read-only filesystem. It maps tools, resources and skills to files, and tool files can be invoked as commands. It supports local stdio servers and Streamable HTTP servers.
@@ -137,7 +139,7 @@ Do not put credentials in the command line, repository, MCP server description o
 ## Operational boundaries
 
 1. **Keep the boundary explicit.** EROS Motion owns its renderer and motion logic. Blender, Sculta, Unreal and remote services remain separate processes or endpoints.
-2. **Use least privilege.** Give each MCP server access only to the project directory and assets it needs. Review write-capable tools before exposing them to agents.
+2. **Use least privilege.** Give each MCP server access only to the project directory and assets it needs. Review write-capable tools before exposing them to agents. Start EROS Motion inside the project and set `ER0S_MCP_ALLOW_WRITE=1` only for the session that must render or write.
 3. **Keep network access local by default.** Unreal's default endpoint is loopback. Use HTTPS for remote MCP servers and keep bearer tokens in the environment or a secret manager.
 4. **Do not assume read-only means harmless.** MCPFS exposes tool calls as executable files. A tool can still mutate external state.
 5. **Treat upstream licenses separately.** Sculta and Blender MCP have GPL-3.0-or-later licensing. They are connected as separate processes here; this repository does not repackage their source code as part of the EROS MCP implementation.

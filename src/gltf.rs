@@ -7,7 +7,16 @@
 use crate::math::{Basis, Frame, V, v};
 use crate::mesh::Tris;
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::Arc;
+
+/// Hard limits for untrusted glTF/GLB files so a malformed or hostile asset
+/// cannot exhaust memory before rendering starts.
+pub const MAX_ASSET_BYTES: usize = 32 * 1024 * 1024;
+const MAX_COUNT: usize = 2_000_000;
+const MAX_TRIANGLES: usize = 1_000_000;
+const MAX_NODE_VISITS: usize = 100_000;
+const MAX_BUFFERS: usize = 64;
 
 fn decode_base64(s: &str) -> Result<Vec<u8>, String> {
     fn val(c: u8) -> Result<u32, String> {
@@ -55,6 +64,10 @@ fn resolve_buffers(
     let Some(arr) = doc.get("buffers").and_then(|b| b.as_array()) else {
         return Ok(out);
     };
+    if arr.len() > MAX_BUFFERS {
+        return Err(format!("glTF has too many buffers ({})", arr.len()));
+    }
+    let mut total = 0usize;
     for (i, b) in arr.iter().enumerate() {
         match b.get("uri").and_then(|u| u.as_str()) {
             None => {
@@ -81,6 +94,15 @@ fn resolve_buffers(
                         .ok_or_else(|| format!("external buffer '{uri}' not supplied"))?,
                 );
             }
+        }
+        let added = out.last().map(|v| v.len()).unwrap_or(0);
+        total = total
+            .checked_add(added)
+            .ok_or("glTF buffer size overflow")?;
+        if total > MAX_ASSET_BYTES {
+            return Err(format!(
+                "glTF buffers exceed the {MAX_ASSET_BYTES}-byte limit"
+            ));
         }
     }
     Ok(out)
@@ -145,9 +167,22 @@ fn accessor_positions(
         return Err("POSITION accessor is not float32".into());
     }
     let (buf, base, stride0, _, count) = accessor(doc, buffers, idx)?;
+    if count > MAX_COUNT {
+        return Err(format!("POSITION accessor count {count} exceeds limit"));
+    }
     let stride = if stride0 == 0 { 12 } else { stride0 };
     if stride < 12 {
         return Err("POSITION bufferView stride is smaller than a VEC3".into());
+    }
+    if count > 0 {
+        let need = (count - 1)
+            .checked_mul(stride)
+            .and_then(|v| v.checked_add(12))
+            .and_then(|v| base.checked_add(v))
+            .ok_or("POSITION range overflow")?;
+        if need > buf.len() {
+            return Err("POSITION data out of range".into());
+        }
     }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
@@ -168,6 +203,9 @@ fn accessor_indices(
     vertex_count: usize,
 ) -> Result<Vec<u32>, String> {
     let (buf, base, stride0, comp, count) = accessor(doc, buffers, idx)?;
+    if count > MAX_COUNT {
+        return Err(format!("index accessor count {count} exceeds limit"));
+    }
     let elem = match comp {
         5121 => 1,
         5123 => 2,
@@ -175,6 +213,19 @@ fn accessor_indices(
         _ => return Err(format!("unsupported index componentType {comp}")),
     };
     let stride = if stride0 == 0 { elem } else { stride0 };
+    if stride < elem {
+        return Err("index bufferView stride is smaller than one element".into());
+    }
+    if count > 0 {
+        let need = (count - 1)
+            .checked_mul(stride)
+            .and_then(|v| v.checked_add(elem))
+            .and_then(|v| base.checked_add(v))
+            .ok_or("index range overflow")?;
+        if need > buf.len() {
+            return Err("index data out of range".into());
+        }
+    }
     let mut out = Vec::with_capacity(count);
     for i in 0..count {
         let off = base + i * stride;
@@ -274,10 +325,15 @@ fn walk(
     node_idx: usize,
     parent: Frame,
     depth: usize,
+    visits: &mut usize,
     out: &mut Vec<[V; 3]>,
 ) -> Result<(), String> {
     if depth > 64 {
         return Err("glTF node nesting too deep".into());
+    }
+    *visits += 1;
+    if *visits > MAX_NODE_VISITS {
+        return Err("glTF node graph is too large or cyclic".into());
     }
     let node = doc["nodes"]
         .get(node_idx)
@@ -306,6 +362,9 @@ fn walk(
             if indices.len() % 3 != 0 {
                 return Err("index count is not a multiple of 3".into());
             }
+            if out.len() + indices.len() / 3 > MAX_TRIANGLES {
+                return Err("glTF exceeds the triangle budget".into());
+            }
             for tri in indices.chunks(3) {
                 out.push([
                     frame.apply(positions[tri[0] as usize]),
@@ -318,7 +377,7 @@ fn walk(
     if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
         for c in children {
             let ci = c.as_u64().ok_or("child node index is not a number")? as usize;
-            walk(doc, buffers, ci, frame, depth + 1, out)?;
+            walk(doc, buffers, ci, frame, depth + 1, visits, out)?;
         }
     }
     Ok(())
@@ -334,9 +393,18 @@ fn parse_doc(doc: serde_json::Value, buffers: Vec<Vec<u8>>) -> Result<Tris, Stri
     let scene = doc["scenes"].get(scene_idx).ok_or("glTF has no scene")?;
     let roots = scene["nodes"].as_array().ok_or("scene has no nodes")?;
     let mut out = Vec::new();
+    let mut visits = 0usize;
     for r in roots {
         let ri = r.as_u64().ok_or("scene node index is not a number")? as usize;
-        walk(&doc, &buffers, ri, Frame::default(), 0, &mut out)?;
+        walk(
+            &doc,
+            &buffers,
+            ri,
+            Frame::default(),
+            0,
+            &mut visits,
+            &mut out,
+        )?;
     }
     if out.is_empty() {
         return Err("glTF has no triangles".into());
@@ -347,6 +415,11 @@ fn parse_doc(doc: serde_json::Value, buffers: Vec<Vec<u8>>) -> Result<Tris, Stri
 /// Parse `.gltf` JSON text. External buffers come from `external` by uri;
 /// data-URI buffers are decoded here. Bufferless (GLB) documents fail.
 pub fn parse_gltf(text: &str, external: &HashMap<String, Vec<u8>>) -> Result<Tris, String> {
+    if text.len() > MAX_ASSET_BYTES {
+        return Err(format!(
+            "glTF text exceeds the {MAX_ASSET_BYTES}-byte limit"
+        ));
+    }
     let doc: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let buffers = resolve_buffers(&doc, None, external)?;
     parse_doc(doc, buffers)
@@ -354,6 +427,9 @@ pub fn parse_gltf(text: &str, external: &HashMap<String, Vec<u8>>) -> Result<Tri
 
 /// Parse a `.glb` binary container (JSON chunk plus optional BIN chunk).
 pub fn parse_glb(bytes: &[u8]) -> Result<Tris, String> {
+    if bytes.len() > MAX_ASSET_BYTES {
+        return Err(format!("GLB exceeds the {MAX_ASSET_BYTES}-byte limit"));
+    }
     if bytes.len() < 12 || &bytes[0..4] != b"glTF" {
         return Err("not a GLB file".into());
     }
@@ -385,9 +461,68 @@ pub fn parse_glb(bytes: &[u8]) -> Result<Tris, String> {
     parse_doc(doc, buffers)
 }
 
-/// Load a `.gltf` or `.glb` file from disk; external buffers resolve next to it.
+/// Read a file while enforcing the asset size cap before allocating.
+fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: not a regular file", path.display()));
+    }
+    if meta.len() > MAX_ASSET_BYTES as u64 {
+        return Err(format!(
+            "{}: file exceeds the {MAX_ASSET_BYTES}-byte asset limit",
+            path.display()
+        ));
+    }
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if bytes.len() > MAX_ASSET_BYTES {
+        return Err(format!(
+            "{}: file exceeds the {MAX_ASSET_BYTES}-byte asset limit",
+            path.display()
+        ));
+    }
+    Ok(bytes)
+}
+
+/// Resolve an external buffer URI next to the `.gltf`, refusing absolute
+/// paths, `..` components and symlinks that leave the asset directory.
+fn external_buffer_path(dir: &Path, uri: &str) -> Result<std::path::PathBuf, String> {
+    if uri.is_empty() || uri.contains('\0') {
+        return Err("empty or invalid external buffer URI".into());
+    }
+    let rel = Path::new(uri);
+    if rel.is_absolute() {
+        return Err(format!("external buffer '{uri}' must be relative"));
+    }
+    if rel
+        .components()
+        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+    {
+        return Err(format!(
+            "external buffer '{uri}' escapes the asset directory"
+        ));
+    }
+    let target = dir.join(rel);
+    let dir_canon = dir
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", dir.display()))?;
+    let target_canon = target
+        .canonicalize()
+        .map_err(|e| format!("{}: {e}", target.display()))?;
+    if !target_canon.starts_with(&dir_canon) {
+        return Err(format!(
+            "external buffer '{uri}' escapes the asset directory"
+        ));
+    }
+    if !target_canon.is_file() {
+        return Err(format!("{}: not a regular file", target.display()));
+    }
+    Ok(target_canon)
+}
+
+/// Load a `.gltf` or `.glb` file from disk; external buffers resolve next to it
+/// and must stay inside the asset folder.
 pub fn load_gltf(path: &str) -> Result<Tris, String> {
-    let bytes = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let bytes = read_limited(Path::new(path))?;
     if bytes.starts_with(b"glTF") {
         return parse_glb(&bytes);
     }
@@ -395,14 +530,29 @@ pub fn load_gltf(path: &str) -> Result<Tris, String> {
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
     let mut external: HashMap<String, Vec<u8>> = HashMap::new();
     if let Some(arr) = doc["buffers"].as_array() {
-        let dir = std::path::Path::new(path)
-            .parent()
-            .unwrap_or(std::path::Path::new(""));
+        if arr.len() > MAX_BUFFERS {
+            return Err(format!("glTF has too many buffers ({})", arr.len()));
+        }
+        let dir = Path::new(path).parent().unwrap_or(Path::new(""));
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        let mut total = 0usize;
         for b in arr {
             if let Some(uri) = b.get("uri").and_then(|u| u.as_str()) {
                 if !uri.starts_with("data:") {
-                    let p = dir.join(uri);
-                    let data = std::fs::read(&p).map_err(|e| format!("{}: {e}", p.display()))?;
+                    let p = external_buffer_path(dir, uri)?;
+                    let data = read_limited(&p)?;
+                    total = total
+                        .checked_add(data.len())
+                        .ok_or("external buffer size overflow")?;
+                    if total > MAX_ASSET_BYTES {
+                        return Err(format!(
+                            "external glTF buffers exceed the {MAX_ASSET_BYTES}-byte limit"
+                        ));
+                    }
                     external.insert(uri.to_string(), data);
                 }
             }
@@ -502,5 +652,57 @@ mod tests {
         assert_eq!(tris.len(), 1);
         near(tris[0][0], v(-0.5, 0.0, -0.5));
         near(tris[0][2], v(0.0, 1.0, 0.5));
+    }
+
+    #[test]
+    fn hostile_accessor_counts_and_paths_are_rejected() {
+        // Huge accessor count must fail on bounds before allocating.
+        let huge = TRI_JSON.replace(
+            "\"componentType\":5126,\"count\":3",
+            "\"componentType\":5126,\"count\":2000000000",
+        );
+        assert!(parse_gltf(&huge, &HashMap::new()).is_err());
+        let huge_idx = TRI_JSON.replace(
+            "\"componentType\":5123,\"count\":3",
+            "\"componentType\":5123,\"count\":2000000000",
+        );
+        assert!(parse_gltf(&huge_idx, &HashMap::new()).is_err());
+        // Node cycles are stopped by the depth and visit caps.
+        let cyclic = TRI_JSON.replace(
+            "\"mesh\":0,\"name\":\"triangle\"",
+            "\"mesh\":0,\"name\":\"triangle\",\"children\":[0]",
+        );
+        assert!(parse_gltf(&cyclic, &HashMap::new()).is_err());
+        // Oversized text is rejected before JSON parsing.
+        let big = " ".repeat(MAX_ASSET_BYTES + 1);
+        assert!(parse_gltf(&big, &HashMap::new()).is_err());
+        // External buffers cannot traverse outside the glTF directory.
+        let dir = Path::new("target/gltf-sandbox-test");
+        let _ = std::fs::remove_dir_all(dir);
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("ok.bin"), decode_base64(TRI_B64).unwrap()).unwrap();
+        std::fs::write(
+            "target/gltf-outside-test.bin",
+            decode_base64(TRI_B64).unwrap(),
+        )
+        .unwrap();
+        let base = TRI_JSON.replace(
+            &format!("\"uri\":\"data:application/octet-stream;base64,{TRI_B64}\""),
+            "\"uri\":\"ok.bin\"",
+        );
+        let gltf = dir.join("ok.gltf");
+        std::fs::write(&gltf, &base).unwrap();
+        assert_eq!(load_gltf(gltf.to_str().unwrap()).unwrap().len(), 1);
+        for bad in ["../gltf-outside-test.bin", "/etc/passwd", "sub/../ok.bin"] {
+            let doc = base.replace("\"uri\":\"ok.bin\"", &format!("\"uri\":\"{bad}\""));
+            std::fs::write(&gltf, &doc).unwrap();
+            let err = load_gltf(gltf.to_str().unwrap()).unwrap_err();
+            assert!(
+                err.contains("escapes") || err.contains("relative"),
+                "{bad}: {err}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(dir);
+        let _ = std::fs::remove_file("target/gltf-outside-test.bin");
     }
 }
