@@ -42,6 +42,8 @@ mod provenance;
 mod reproduce;
 mod scaffold;
 mod sculta;
+mod shorts_gen;
+mod shorts_qa;
 mod shots;
 mod util;
 mod voice;

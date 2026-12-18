@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "title": "EROS Motion | Shorts 5 blocchi",
+  "brand": "EROS Motion",
+  "voice": "it_m_m1",
+  "music": true,
+  "fps": 30,
+  "opening_s": 2.5,
+  "opening": {
+    "headline": "3 schermate",
+    "sub": "un video, un comando"
+  },
+  "promise_s": 4.0,
+  "promise": {
+    "lines": [
+      "Un copione completo diventa",
+      "un video 9:16 in un comando."
+    ],
+    "keyword": "un video 9:16"
+  },
+  "card_s": 3.0,
+  "cards": [
+    {
+      "title": "Gira su ogni motore",
+      "items": [
+        "Sculta",
+        "Blender",
+        "Unreal",
+        "Rust"
+      ]
+    },
+    {
+      "title": "Personalizza tutto",
+      "items": [
+        "Project IR",
+        "Materiali PBR",
+        "Volumetria",
+        "Voci"
+      ]
+    },
+    {
+      "title": "Aggiungine quanti vuoi",
+      "items": [
+        "Schermate",
+        "Didascalie",
+        "Sottotitoli",
+        "Musica"
+      ]
+    }
+  ],
+  "screen_s": 3.0,
+  "screens_title": "Guarda come funziona",
+  "screens": [
+    {
+      "image": "../fixtures/screens/er0s-1.png",
+      "highlight": {
+        "x": 0.7,
+        "y": 0.7,
+        "w": 0.1875,
+        "h": 0.11
+      },
+      "caption": "1. Apri il progetto"
+    },
+    {
+      "image": "../fixtures/screens/er0s-2.png",
+      "highlight": {
+        "x": 0.7375,
+        "y": 0.73,
+        "w": 0.1875,
+        "h": 0.11
+      },
+      "caption": "2. Scegli le inquadrature"
+    },
+    {
+      "image": "../fixtures/screens/er0s-3.png",
+      "highlight": {
+        "x": 0.7,
+        "y": 0.76,
+        "w": 0.1875,
+        "h": 0.11
+      },
+      "caption": "3. Aggiungi voce e sottotitoli"
+    },
+    {
+      "image": "../fixtures/screens/er0s-4.png",
+      "highlight": {
+        "x": 0.7375,
+        "y": 0.7,
+        "w": 0.1875,
+        "h": 0.11
+      },
+      "caption": "4. Genera su CPU"
+    },
+    {
+      "image": "../fixtures/screens/er0s-5.png",
+      "highlight": {
+        "x": 0.7,
+        "y": 0.73,
+        "w": 0.1875,
+        "h": 0.11
+      },
+      "caption": "5. Esporta il video"
+    }
+  ],
+  "closing_s": 3.0,
+  "closing": {
+    "headline": "EROS Motion",
+    "devices": [
+      "Web",
+      "Desktop",
+      "CLI"
+    ],
+    "address": "studiocentos.com/app",
+    "proof": "9 criteri su 10 verificati",
+    "price": "prova gratuita",
+    "cta": "Salva e prova il copione."
+  },
+  "narration": [
+    {
+      "start_s": 0.4,
+      "text": "In 30 secondi costruisci un video verticale."
+    },
+    {
+      "start_s": 3.8,
+      "text": "Un copione completo diventa un video 9:16."
+    },
+    {
+      "start_s": 7.0,
+      "text": "Scegli inquadrature, voci e sottotitoli."
+    },
+    {
+      "start_s": 10.2,
+      "text": "Ogni scheda mostra un solo elemento chiaro."
+    },
+    {
+      "start_s": 13.5,
+      "text": "Le schermate restano intere, mai tagliate."
+    },
+    {
+      "start_s": 17.0,
+      "text": "Un solo riquadro cambia per ogni schermata."
+    },
+    {
+      "start_s": 20.5,
+      "text": "Il testo resta completo e leggibile."
+    },
+    {
+      "start_s": 23.5,
+      "text": "Voce e musica arrivano a meno sedici LUFS."
+    },
+    {
+      "start_s": 27.0,
+      "text": "EROS Motion parte da un copione vero."
+    },
+    {
+      "start_s": 30.6,
+      "text": "Salva e prova il copione."
+    }
+  ]
+}
