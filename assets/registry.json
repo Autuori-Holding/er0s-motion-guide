@@ -6,7 +6,7 @@
    "path": "fixtures/triangle.gltf",
    "format": "gltf",
    "license": "CC0-1.0",
-   "sha256": "2ae55567de083dfeb44e6dcd96ffa9e8b5518090494b1330622adddbbde2b0cc",
+   "sha256": "9fac36b924cb1ec5ca81bb276cef65e5c1a4ceb3dbf954b1eb946fba28225b72",
    "version": "1",
    "provenance": "Generated in-repo as the GLB importer test fixture (one triangle, red material)."
   }
