@@ -241,7 +241,7 @@ first, so a looped patrol has no corner at the seam. The spline follows key time
 - `WORKFLOW.md` and `PROMPT.md`: shot-list workflow and a ready prompt for a coding assistant.
 - Three agent skills live in `~/.agents/skills/`: `er0s-motion-guide` (authoring, render, export, CLI and API references), `er0s-motion-guide-ricreare` (reference analysis and frame comparison scripts) and `er0s-motion-guide-qa` (delivery QA checklist and checker script). See `docs/SKILLS.md` for commands and the live proof.
 - `.github/workflows/ci.yml`: builds on Linux, macOS and Windows, runs `cargo test`, renders the starter on the CPU and checks the MP4.
-- `.github/workflows/release.yml`: on a `v*` tag builds and smoke-tests packages for Linux, macOS and Windows, includes Sculta and `assets/`, checksums them and publishes a GitHub release with `SHA256SUMS.txt`.
+- `.github/workflows/release.yml`: on a `v*` tag builds and smoke-tests packages for Linux, macOS arm64, macOS x86_64 (`macos-13`) and Windows, includes Sculta, `assets/` and licence docs, checksums them and publishes a GitHub release with `SHA256SUMS.txt`.
 - `docs/INSTALL.md` and `install.sh`: installation without Rust from GitHub releases.
 - `docs/BETA.md`: objective gates, evidence, known limits and the current beta approval status.
 
