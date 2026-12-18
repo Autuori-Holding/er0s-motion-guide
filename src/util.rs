@@ -1,16 +1,11 @@
 //! Small shared helpers.
 #![allow(unused_imports)]
 
+use crate::media::{FfmpegMedia, MediaBackend};
 use crate::*;
 
 pub(crate) fn have(tool: &str) -> bool {
-    Command::new(tool)
-        .arg("-version")
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    FfmpegMedia.tool_ok(tool)
 }
 
 pub(crate) fn json_escape(s: &str) -> String {

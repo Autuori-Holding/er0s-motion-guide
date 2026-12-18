@@ -496,6 +496,50 @@ fn resolve_asset(id: &str) -> Option<String> {
     reg.get(id).map(|a| a.path.clone())
 }
 
+/// Static `.gltf` character asset: the mesh is normalised to a 1.6 m figure
+/// standing on the floor and placed with the character's root transform.
+fn draw_static_gltf(s: &mut Scene, frame: Frame, path: &str, col: u32) -> bool {
+    let Ok(tris) = crate::gltf::load_gltf(path) else {
+        return false;
+    };
+    if tris.is_empty() {
+        return false;
+    }
+    let mut min = v(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = v(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for tri in tris.iter() {
+        for p in tri {
+            min = v(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
+            max = v(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
+        }
+    }
+    let height = max.y - min.y;
+    if !height.is_finite() || height <= 1e-9 {
+        return false;
+    }
+    let scale = 1.6 / height;
+    let cx = (min.x + max.x) * 0.5;
+    let cz = (min.z + max.z) * 0.5;
+    s.group = LEAD;
+    for tri in tris.iter() {
+        let map = |p: V| {
+            frame.apply(v(
+                (p.x - cx) * scale,
+                (p.y - min.y) * scale,
+                (p.z - cz) * scale,
+            ))
+        };
+        s.triangles.push(Face {
+            a: map(tri[0]),
+            b: map(tri[1]),
+            c: map(tri[2]),
+            col,
+            group: LEAD,
+        });
+    }
+    true
+}
+
 pub fn stage(s: &mut Scene, t: &mut Beat) {
     let Some(state) = current() else {
         return;
@@ -531,13 +575,17 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
             match resolve_asset(asset_id) {
                 Some(path) => {
                     let frame = Frame::default().at(v(root.x, 0.0, root.z), ry(yaw));
-                    // Prefer an animation matching the action clip, else "walk".
-                    let anim = match clip_id {
-                        "walk" | "run" => "walk",
-                        "wave" => "wave",
-                        other => other,
-                    };
-                    crate::glb::draw_animated(s, frame, &path, anim, abs_s, &[], 0);
+                    if path.to_ascii_lowercase().ends_with(".gltf") {
+                        draw_static_gltf(s, frame, &path, 0xb9bec4);
+                    } else {
+                        // Prefer an animation matching the action clip, else "walk".
+                        let anim = match clip_id {
+                            "walk" | "run" => "walk",
+                            "wave" => "wave",
+                            other => other,
+                        };
+                        crate::glb::draw_animated(s, frame, &path, anim, abs_s, &[], 0);
+                    }
                 }
                 None => {
                     if s.empty {
@@ -667,5 +715,28 @@ mod tests {
             .unwrap();
             assert!(c.focal > 0.0 && c.dist > 0.0, "{cam}");
         }
+    }
+
+    #[test]
+    fn imported_gltf_actor_renders_from_the_project_document() {
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.characters[0].asset = Some("fixtures/triangle.gltf".to_string());
+        doc.characters[0].preset = "gltf".to_string();
+        let film = film_for(&doc).unwrap();
+        let mut s = Scene::new(false);
+        stage(&mut s, &mut film.beat(60).unwrap());
+        assert!(
+            s.triangles
+                .iter()
+                .any(|f| f.group == LEAD && f.col == 0xb9bec4)
+        );
+    }
+
+    #[test]
+    fn cafe_json_example_parses_and_builds_a_film() {
+        let text = include_str!("../examples/cafe.json");
+        let doc = ProjectDocument::from_json(text).unwrap();
+        let film = film_for(&doc).unwrap();
+        assert_eq!(film.total(), 600);
     }
 }

@@ -6,6 +6,7 @@ mod eyes;
 mod face;
 mod film;
 mod films;
+mod gltf;
 #[cfg(feature = "gpu")]
 mod gpu;
 mod ir;
@@ -31,6 +32,7 @@ mod glb;
 mod ingest;
 mod lipsync;
 mod mcp;
+mod media;
 mod packs;
 mod postfx;
 mod project_film;
