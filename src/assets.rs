@@ -3,6 +3,7 @@
 //! and reproducibility checks never depend on paths alone.
 #![allow(dead_code)]
 
+use crate::provenance::CommercialUse;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -89,6 +90,16 @@ pub struct AssetEntry {
     pub sha256: String,
     pub version: String,
     pub provenance: String,
+    /// Provenance contract: author, canonical source and commercial-use decision.
+    /// Defaults keep version 1 registries readable.
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commercial_use: Option<CommercialUse>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub license_url: String,
 }
 
 impl AssetEntry {
@@ -108,6 +119,42 @@ impl AssetEntry {
             sha256: sha256_hex(bytes),
             version: "1".to_string(),
             provenance: provenance.to_string(),
+            author: String::new(),
+            source: String::new(),
+            commercial_use: Some(CommercialUse::from_license(license)),
+            license_url: String::new(),
+        }
+    }
+
+    pub fn with_provenance(
+        mut self,
+        author: &str,
+        source: &str,
+        commercial_use: CommercialUse,
+    ) -> AssetEntry {
+        self.author = author.to_string();
+        self.source = source.to_string();
+        self.commercial_use = Some(commercial_use);
+        self
+    }
+
+    pub fn effective_commercial_use(&self) -> CommercialUse {
+        self.commercial_use
+            .unwrap_or_else(|| CommercialUse::from_license(&self.license))
+    }
+
+    /// Commercial export gate: unknown and negative decisions are blocked.
+    pub fn commercial_check(&self) -> Result<(), String> {
+        let decision = self.effective_commercial_use();
+        if decision.commercial_ok() {
+            Ok(())
+        } else {
+            Err(format!(
+                "asset '{}' licence '{}' has commercial_use '{}'",
+                self.id,
+                self.license,
+                decision.as_str()
+            ))
         }
     }
 
@@ -203,6 +250,66 @@ impl AssetRegistry {
         Ok(reg)
     }
 
+    /// Check the commercial-use contract for a list of requested asset ids.
+    pub fn commercial_gate(&self, ids: &[String]) -> Result<(), String> {
+        let mut failures = Vec::new();
+        for id in ids {
+            match self.get(id) {
+                None => failures.push(format!("asset '{id}' is not in the registry (unknown)")),
+                Some(entry) => {
+                    if let Err(e) = entry.commercial_check() {
+                        failures.push(e);
+                    }
+                }
+            }
+        }
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "commercial export blocked: {}",
+                failures.join("; ")
+            ))
+        }
+    }
+
+    /// Check every entry in the registry.
+    pub fn commercial_gate_all(&self) -> Result<(), String> {
+        let ids: Vec<String> = self.assets.iter().map(|a| a.id.clone()).collect();
+        self.commercial_gate(&ids)
+    }
+
+    pub fn provenance_report(&self) -> serde_json::Value {
+        let rows: Vec<serde_json::Value> = self
+            .assets
+            .iter()
+            .map(|a| {
+                let decision = a.effective_commercial_use();
+                serde_json::json!({
+                    "id": a.id,
+                    "license": a.license,
+                    "author": a.author,
+                    "source": a.source,
+                    "commercial_use": decision.as_str(),
+                    "commercial_ok": decision.commercial_ok(),
+                    "requires_attribution": decision.requires_attribution(),
+                })
+            })
+            .collect();
+        let blocked: Vec<&str> = self
+            .assets
+            .iter()
+            .filter(|a| !a.effective_commercial_use().commercial_ok())
+            .map(|a| a.id.as_str())
+            .collect();
+        serde_json::json!({
+            "schema": "er0s.provenance-report.v1",
+            "commercial_ok": blocked.is_empty(),
+            "blocked": blocked,
+            "assets": rows,
+        })
+    }
+
     /// Check every entry's file bytes against its recorded hash.
     pub fn verify_files(&self, root: &Path) -> Result<(), String> {
         for a in &self.assets {
@@ -260,6 +367,68 @@ mod tests {
         e.id = "ok".to_string();
         e.format = "exe".to_string();
         assert!(e.validate().is_err());
+    }
+
+    #[test]
+    fn commercial_gate_blocks_unknown_and_negative_licences() {
+        let mut reg = AssetRegistry::default();
+        reg.add(
+            AssetEntry::new("cc0", "a.gltf", "gltf", "CC0-1.0", "test", b"a").with_provenance(
+                "Author",
+                "https://example.org/a",
+                CommercialUse::Allowed,
+            ),
+        )
+        .unwrap();
+        reg.add(
+            AssetEntry::new("by", "b.gltf", "gltf", "CC-BY-4.0", "test", b"b").with_provenance(
+                "Author",
+                "https://example.org/b",
+                CommercialUse::AllowedWithAttribution,
+            ),
+        )
+        .unwrap();
+        reg.add(
+            AssetEntry::new("nc", "c.gltf", "gltf", "CC-BY-NC-4.0", "test", b"c").with_provenance(
+                "Author",
+                "https://example.org/c",
+                CommercialUse::NonCommercialOnly,
+            ),
+        )
+        .unwrap();
+        reg.add(
+            AssetEntry::new("unk", "d.gltf", "gltf", "custom", "test", b"d").with_provenance(
+                "Author",
+                "https://example.org/d",
+                CommercialUse::Unknown,
+            ),
+        )
+        .unwrap();
+        assert!(reg.commercial_gate(&["cc0".to_string()]).is_ok());
+        assert!(reg.commercial_gate(&["by".to_string()]).is_ok());
+        for blocked in ["nc", "unk", "missing"] {
+            let err = reg.commercial_gate(&[blocked.to_string()]).unwrap_err();
+            assert!(err.contains("commercial export blocked"), "{err}");
+            assert!(err.contains("unknown") || err.contains(blocked), "{err}");
+        }
+        assert!(reg.commercial_gate_all().is_err());
+        let report = reg.provenance_report();
+        assert_eq!(report["assets"].as_array().unwrap().len(), 4);
+        assert_eq!(report["assets"][1]["requires_attribution"], true);
+        assert_eq!(report["assets"][2]["commercial_ok"], false);
+    }
+
+    #[test]
+    fn legacy_registry_entry_derives_commercial_use_from_license() {
+        let text = r#"{"version":1,"assets":[{"id":"legacy","path":"x.gltf","format":"gltf","license":"CC-BY-4.0","sha256":"0000000000000000000000000000000000000000000000000000000000000000","version":"1","provenance":"old"}]}"#;
+        let reg = AssetRegistry::from_json(text).unwrap();
+        let e = reg.get("legacy").unwrap();
+        assert!(e.commercial_use.is_none());
+        assert_eq!(
+            e.effective_commercial_use(),
+            CommercialUse::AllowedWithAttribution
+        );
+        assert!(reg.commercial_gate_all().is_ok());
     }
 
     #[test]

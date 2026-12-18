@@ -38,6 +38,7 @@ mod media;
 mod packs;
 mod postfx;
 mod project_film;
+mod provenance;
 mod reproduce;
 mod scaffold;
 mod sculta;
@@ -277,8 +278,9 @@ mod tests {
         let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
         let resp = mcp_handle(&list, &all).unwrap();
         let tools = resp["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 14);
+        assert_eq!(tools.len(), 15);
         assert!(tools.iter().any(|t| t["name"] == "render_film"));
+        assert!(tools.iter().any(|t| t["name"] == "check_provenance"));
         let bad = json!({"jsonrpc": "2.0", "id": 3, "method": "nope/method"});
         let resp = mcp_handle(&bad, &all).unwrap();
         assert_eq!(resp["error"]["code"], -32601);

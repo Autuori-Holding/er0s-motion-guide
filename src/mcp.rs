@@ -216,20 +216,22 @@ pub(crate) fn mcp_tools() -> serde_json::Value {
         {"name": "describe_film", "description": "Scene facts as JSON: shots, cuts, camera, lens and groups per shot.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}}, "required": ["film"]}, "annotations": ro},
         {"name": "render_prompt", "description": "Prompt text for a film, built only from facts the engine owns (times, lens, camera phrases). Optional style name.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "style": {"type": "string"}}, "required": ["film"]}, "annotations": ro},
         {"name": "check", "description": "Run the same environment check as --check (ffmpeg, encoders, GPU adapter, budget tier).", "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
+        {"name": "check_provenance", "description": "Report the asset registry provenance and commercial-use gate (author, source, licence, allowed/blocked).", "inputSchema": {"type": "object", "properties": {}}, "annotations": ro},
         {"name": "build_assets", "description": "Rebuild assets/*.sculta into assets/*.obj. Optional vram_gb selects the decimation budget tier.", "inputSchema": {"type": "object", "properties": {"vram_gb": {"type": "number"}}}, "annotations": write},
         {"name": "render_film", "description": "Render a film by spawning this binary with CLI flags. Optional: renderer, pass, preset, aspect, depth_curve, depth_range, pack, vram_gb, start, frames, out.", "inputSchema": {"type": "object", "properties": {
             "film": {"type": "string"}, "renderer": {"type": "string"}, "pass": {"type": "string"},
             "preset": {"type": "string"}, "aspect": {"type": "string"}, "depth_curve": {"type": "string"},
             "depth_range": {"type": "string"}, "pack": {"type": "boolean"}, "out": {"type": "string"},
             "vram_gb": {"type": "number"}, "start": {"type": "integer"}, "frames": {"type": "integer"},
+            "commercial": {"type": "boolean"},
         }, "required": ["film"]}, "annotations": render_ann},
         {"name": "reproduce", "description": "End-to-end eyes loop: analyze an example video, generate a template, render it, diff against the source, and iterate (max rounds, early stop). Returns the JSON loop report.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}, "rounds": {"type": "integer"}}, "required": ["video"]}, "annotations": render_ann},
         {"name": "from_ir", "description": "Regenerate a film template from an IR JSON file written by ingest (optionally under a new name).", "inputSchema": {"type": "object", "properties": {"ir": {"type": "string"}, "name": {"type": "string"}}, "required": ["ir"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
         {"name": "ingest_video", "description": "Analyze an example video (cuts, palette, camera motion, audio loudness and silence) and write a reusable film template to src/films/. dry_run analyzes without writing the template. storyboard also writes storyboard.png and per-shot strips. Optional video_md path writes a VIDEO.md scaffold. Returns the analysis report JSON.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}, "dry_run": {"type": "boolean"}, "storyboard": {"type": "boolean"}, "storyboard_dir": {"type": "string"}, "video_md": {"type": "string"}}, "required": ["video"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
         {"name": "describe_shot", "description": "Film-vocabulary description of one shot: size, view, level, lens, distance, focus and QA flags.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}}, "required": ["film"]}, "annotations": ro},
         {"name": "compare_films", "description": "Compare two films shot by shot (focal length, size, camera movement) as JSON with a diffs list.", "inputSchema": {"type": "object", "properties": {"a": {"type": "string"}, "b": {"type": "string"}}, "required": ["a", "b"]}, "annotations": ro},
-        {"name": "export_usd", "description": "Write one shot's camera as an animated USDA UsdGeomCamera layer.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}, "path": {"type": "string"}}, "required": ["film", "path"]}, "annotations": write},
-        {"name": "export_otio", "description": "Write the film's shot list as an OpenTimelineIO cut list.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "path": {"type": "string"}}, "required": ["film", "path"]}, "annotations": write},
+        {"name": "export_usd", "description": "Write one shot's camera as an animated USDA UsdGeomCamera layer. commercial=true applies the asset provenance gate.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "shot": {"type": "integer"}, "path": {"type": "string"}, "commercial": {"type": "boolean"}}, "required": ["film", "path"]}, "annotations": write},
+        {"name": "export_otio", "description": "Write the film's shot list as an OpenTimelineIO cut list. commercial=true applies the asset provenance gate.", "inputSchema": {"type": "object", "properties": {"film": {"type": "string"}, "path": {"type": "string"}, "commercial": {"type": "boolean"}}, "required": ["film", "path"]}, "annotations": write},
         {"name": "compile_take", "description": "Compile a CozyClay motion spec (cozyclay.motion-spec.v1) into a cozyclay.take.v3 JSON on the X Bot or Y Bot rig. Optional out path writes the take to a file.", "inputSchema": {"type": "object", "properties": {"spec": {"type": "object"}, "rig": {"type": "string"}, "placement": {"type": "string"}, "out": {"type": "string"}}, "required": ["spec"]}, "annotations": write},
     ]})
 }
@@ -431,6 +433,12 @@ pub(crate) fn mcp_call(
             Ok(format!("Template: {path}"))
         }
         "check" => spawn_self_text(&["--check".to_string()]),
+        "check_provenance" => {
+            let text = fs::read_to_string(root.join("assets/registry.json"))
+                .unwrap_or_else(|_| "{\"version\":1,\"assets\":[]}".to_string());
+            let reg = crate::assets::AssetRegistry::from_json(&text)?;
+            Ok(reg.provenance_report().to_string())
+        }
         "build_assets" => {
             let mut argv = vec!["--assets".to_string()];
             if let Some(g) = args.get("vram_gb").and_then(|v| v.as_f64()) {
@@ -476,6 +484,9 @@ pub(crate) fn mcp_call(
                     argv.push(n.to_string());
                 }
             }
+            if args.get("commercial").and_then(|v| v.as_bool()) == Some(true) {
+                argv.push("--commercial".to_string());
+            }
             spawn_self_text(&argv)
         }
         "export_usd" => {
@@ -499,6 +510,9 @@ pub(crate) fn mcp_call(
                 argv.push("--shot".to_string());
                 argv.push(n.to_string());
             }
+            if args.get("commercial").and_then(|v| v.as_bool()) == Some(true) {
+                argv.push("--commercial".to_string());
+            }
             spawn_self_text(&argv)
         }
         "export_otio" => {
@@ -512,12 +526,16 @@ pub(crate) fn mcp_call(
                 .and_then(|v| v.as_str())
                 .ok_or("export_otio needs path (string)")?;
             let path = path_text(&resolve_in_root(&root, raw_path)?)?;
-            spawn_self_text(&[
+            let mut argv = vec![
                 fname.to_string(),
                 "--otio".to_string(),
                 path,
                 "--info".to_string(),
-            ])
+            ];
+            if args.get("commercial").and_then(|v| v.as_bool()) == Some(true) {
+                argv.push("--commercial".to_string());
+            }
+            spawn_self_text(&argv)
         }
         "compile_take" => {
             let spec = args.get("spec").ok_or("compile_take needs spec (object)")?;

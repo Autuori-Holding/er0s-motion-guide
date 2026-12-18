@@ -10,7 +10,7 @@ The binary already implements MCP over stdio:
 er0s-motion-guide --mcp
 ```
 
-It advertises fourteen tools:
+It advertises fifteen tools:
 
 | Tool | Purpose | Side effects |
 |---|---|---|
@@ -20,6 +20,7 @@ It advertises fourteen tools:
 | `render_prompt` | Build a prompt from engine-owned facts | Read-only |
 | `compare_films` | Compare two films shot by shot | Read-only |
 | `check` | Inspect FFmpeg, encoders and GPU availability | Read-only |
+| `check_provenance` | Report asset registry author, source, licence and commercial-use gate | Read-only |
 | `build_assets` | Evaluate Sculta scripts into OBJ assets | Writes generated assets |
 | `render_film` | Render a film using the selected backend | Writes render output |
 | `ingest_video` | Analyze a video and write a film template | Writes a template |
@@ -31,7 +32,7 @@ It advertises fourteen tools:
 
 The server currently uses newline-delimited JSON-RPC over stdio. No HTTP listener is opened by EROS Motion. This keeps local process launch explicit and avoids exposing a network endpoint by default.
 
-Write tools are refused until the launcher sets `ER0S_MCP_ALLOW_WRITE=1`; read-only tools still work with the default environment. Every path argument is resolved inside the directory where the server starts, so absolute paths outside it, `..` components and symlinks that leave the project are rejected. Child processes started by tools stop after `ER0S_MCP_TIMEOUT_S` seconds (default 300).
+Write tools are refused until the launcher sets `ER0S_MCP_ALLOW_WRITE=1`; read-only tools still work with the default environment. `render_film`, `export_usd` and `export_otio` accept `commercial: true`, which applies the CLI `--commercial` provenance gate and blocks assets whose commercial use is unknown or denied. Every path argument is resolved inside the directory where the server starts, so absolute paths outside it, `..` components and symlinks that leave the project are rejected. Child processes started by tools stop after `ER0S_MCP_TIMEOUT_S` seconds (default 300).
 
 ## OpenAI MCPFS
 
