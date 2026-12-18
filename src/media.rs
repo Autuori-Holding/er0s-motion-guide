@@ -1,7 +1,8 @@
-//! Media boundary: every ffmpeg/ffprobe process call lives behind this trait
-//! so the encoder can later become a native Rust binding without touching the
-//! CLI, the MCP server or the render pipeline. `FfmpegMedia` is the current
-//! behaviour, copied from `main.rs` unchanged apart from the plumbing.
+//! Media boundary: tool checks, encoder plans, probe encodes and ffmpeg
+//! style/subtitle filter helpers live behind this trait so the encoder can
+//! later become a native Rust binding without touching the CLI, the MCP server
+//! or the render pipeline. `FfmpegMedia` is the current behaviour; ingest,
+//! pack and reproduce pipelines still spawn ffmpeg/ffprobe directly.
 #![allow(dead_code)]
 
 use std::process::{Command, Stdio};

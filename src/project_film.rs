@@ -652,8 +652,17 @@ mod tests {
     use super::*;
     use crate::director::parse_brief;
 
+    // `film_for` installs the doc in the process-wide `CURRENT` slot; tests
+    // that call it (or `stage`) must not overlap each other.
+    static TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     #[test]
     fn cafe_project_renders_shots_and_mouths() {
+        let _guard = serial();
         let doc = ProjectDocument::cafe_sketch();
         let film = film_for(&doc).unwrap();
         assert_eq!(film.fps, 30);
@@ -685,6 +694,7 @@ mod tests {
 
     #[test]
     fn directed_brief_builds_a_renderable_film() {
+        let _guard = serial();
         let doc = parse_brief(
             "titolo: Prova\ndurata: 6\npersonaggi: marco, sofia\nMARCO: Ciao Sofia.\nSOFIA: Ciao Marco, come va?\nscena: campo largo, Marco saluta.\n",
         )
@@ -700,6 +710,7 @@ mod tests {
 
     #[test]
     fn every_camera_label_sets_a_valid_camera() {
+        let _guard = serial();
         for cam in ["static", "wide", "close", "dolly_in", "orbit", "pan"] {
             let mut doc = ProjectDocument::cafe_sketch();
             doc.shots[0].camera = cam.to_string();
@@ -719,6 +730,7 @@ mod tests {
 
     #[test]
     fn imported_gltf_actor_renders_from_the_project_document() {
+        let _guard = serial();
         let mut doc = ProjectDocument::cafe_sketch();
         doc.characters[0].asset = Some("fixtures/triangle.gltf".to_string());
         doc.characters[0].preset = "gltf".to_string();
@@ -734,6 +746,7 @@ mod tests {
 
     #[test]
     fn cafe_json_example_parses_and_builds_a_film() {
+        let _guard = serial();
         let text = include_str!("../examples/cafe.json");
         let doc = ProjectDocument::from_json(text).unwrap();
         let film = film_for(&doc).unwrap();
