@@ -22,6 +22,7 @@ const TABLE_TOP: f64 = 0.72;
 
 struct ProjectState {
     doc: ProjectDocument,
+    set_faces: Vec<Face>,
     mouths: Mutex<HashMap<String, Vec<Mouth>>>,
 }
 
@@ -563,6 +564,10 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     let focus = focus_point(doc, shot);
     apply_camera(s, shot, u, focus);
     cafe_set(s);
+    if !state.set_faces.is_empty() {
+        s.group = SET;
+        s.triangles.extend_from_slice(&state.set_faces);
+    }
     if s.empty {
         return;
     }
@@ -615,12 +620,67 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     cup(s, v(0.40, TABLE_TOP, 0.16), 0x2e6fc7);
 }
 
+/// Import a mesh as a static set piece, normalised to two metres on the floor.
+fn load_set_faces(path: &str) -> Result<Vec<Face>, String> {
+    let tris = crate::gltf::load_gltf(path)?;
+    if tris.is_empty() {
+        return Err(format!("glTF '{path}' contains no triangles"));
+    }
+    let mut min = v(f64::INFINITY, f64::INFINITY, f64::INFINITY);
+    let mut max = v(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for tri in tris.iter() {
+        for p in tri {
+            min = v(min.x.min(p.x), min.y.min(p.y), min.z.min(p.z));
+            max = v(max.x.max(p.x), max.y.max(p.y), max.z.max(p.z));
+        }
+    }
+    let height = max.y - min.y;
+    if !height.is_finite() || height <= 1e-9 {
+        return Err(format!("glTF '{path}' has no usable height"));
+    }
+    let scale = 2.0 / height;
+    let cx = (min.x + max.x) * 0.5;
+    let cz = (min.z + max.z) * 0.5;
+    let faces = tris
+        .iter()
+        .map(|tri: &[V; 3]| {
+            let map = |p: V| {
+                v(
+                    (p.x - cx) * scale,
+                    (p.y - min.y) * scale,
+                    (p.z - cz) * scale,
+                )
+            };
+            Face {
+                a: map(tri[0]),
+                b: map(tri[1]),
+                c: map(tri[2]),
+                col: 0x9aa0a6,
+                group: SET,
+            }
+        })
+        .collect::<Vec<_>>();
+    let count = faces.len();
+    eprintln!("glTF set: {count} triangles from {path}");
+    Ok(faces)
+}
+
 /// Install a project and build the playable `Film` for it. Calling again
 /// replaces the active project (one project per process render).
 pub fn film_for(doc: &ProjectDocument) -> Result<Film, String> {
+    film_for_with_gltf(doc, None)
+}
+
+/// Like `film_for`, with an optional static glTF set piece (`--gltf`).
+pub fn film_for_with_gltf(doc: &ProjectDocument, gltf: Option<&str>) -> Result<Film, String> {
     doc.validate()?;
+    let set_faces = match gltf {
+        Some(path) => load_set_faces(path)?,
+        None => Vec::new(),
+    };
     let state = Arc::new(ProjectState {
         doc: doc.clone(),
+        set_faces,
         mouths: Mutex::new(HashMap::new()),
     });
     *CURRENT.get_or_init(|| RwLock::new(None)).write().unwrap() = Some(state);
@@ -741,6 +801,20 @@ mod tests {
             s.triangles
                 .iter()
                 .any(|f| f.group == LEAD && f.col == 0xb9bec4)
+        );
+    }
+
+    #[test]
+    fn imported_gltf_set_piece_is_drawn() {
+        let _guard = serial();
+        let doc = ProjectDocument::cafe_sketch();
+        let film = film_for_with_gltf(&doc, Some("fixtures/triangle.gltf")).unwrap();
+        let mut s = Scene::new(false);
+        stage(&mut s, &mut film.beat(0).unwrap());
+        assert!(
+            s.triangles
+                .iter()
+                .any(|f| f.group == SET && f.col == 0x9aa0a6)
         );
     }
 

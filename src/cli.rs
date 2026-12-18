@@ -97,6 +97,7 @@ pub(crate) fn run() -> Result<(), String> {
     let mut edit_path: Option<String> = None;
     let mut direct_brief: Option<String> = None;
     let mut project_path: Option<String> = None;
+    let mut gltf_path: Option<String> = None;
     let mut project_out: Option<String> = None;
     let mut voices_flag = false;
     let mut bloom: f64 = 0.0;
@@ -255,6 +256,7 @@ pub(crate) fn run() -> Result<(), String> {
             "--edit" => edit_path = Some(val("--edit")?),
             "--direct" => direct_brief = Some(val("--direct")?),
             "--project" => project_path = Some(val("--project")?),
+            "--gltf" => gltf_path = Some(val("--gltf")?),
             "--project-out" => project_out = Some(val("--project-out")?),
             "--voices" => voices_flag = true,
             "--assets" => assets = true,
@@ -496,6 +498,9 @@ pub(crate) fn run() -> Result<(), String> {
     } else {
         None
     };
+    if gltf_path.is_some() && project_path.is_none() {
+        return Err("--gltf must be combined with --project".into());
+    }
     if let Some(p) = &project_out {
         let doc = project_doc
             .as_ref()
@@ -575,7 +580,10 @@ pub(crate) fn run() -> Result<(), String> {
         return Ok(());
     }
     let project_built: Option<film::Film> = match &project_doc {
-        Some(doc) => Some(crate::project_film::film_for(doc)?),
+        Some(doc) => Some(crate::project_film::film_for_with_gltf(
+            doc,
+            gltf_path.as_deref(),
+        )?),
         None => None,
     };
     let original_film: &film::Film = match &project_built {
