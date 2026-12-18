@@ -28,7 +28,7 @@ Comandi eseguiti nel worktree `lavoro/valutazione-fix` con build e test sotto `s
 ## Cosa manca per dire beta
 
 - Utenti esterni: far provare `install.sh` e il primo film a due o tre persone che non usano Rust, raccogliere i problemi reali, correggerli e allegare i rapporti.
-- Release GitHub: spingere un tag `v0.5.0`, guardare il workflow `release` verde sui tre sistemi e scaricare il pacchetto pubblicato per una prova indipendente.
+- Release GitHub: fatta il 18/12 (tag `v0.5.0` su `aeb5dd2`, workflow verde su Linux, macOS e Windows, pacchetti e `SHA256SUMS.txt`); il pacchetto Linux e' stato installato con `install.sh` e provato dal vivo su PC e soliso (render 9:16 900 frame in 13,9 s su CPU, fotogramma a 18 s guardato). Resta il pacchetto macOS x86_64, che il runner `macos-latest` (arm64) non produce.
 - Firma di Ciro: l'approvazione beta resta una sua decisione, non un esito automatico dei test.
 - Prova viva su Windows e macOS: qui il pacchetto e' stato provato solo su Linux; il workflow lo provera', ma serve un riscontro umano.
 

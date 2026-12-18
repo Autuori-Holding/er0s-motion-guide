@@ -72,3 +72,5 @@ SRT: 7 righe da 00:00:00,800 a 00:00:29,884, nessuna sovrapposizione
 ```
 
 I fotogrammi a 2 s e 8 s sono stati aperti e guardati: il testo dei sottotitoli è bruciato nel video, il formato è verticale e la scena mostra i due personaggi al tavolo dello studio.
+
+Con il pacchetto della release `v0.5.0` installato da GitHub con `install.sh` (checksum verificato) in `~/.local/er0s-motion-guide`, il binario `~/.local/er0s-motion-guide/er0s-motion-guide` ha reso lo stesso copione in 13,9 s su CPU (1080x1920, 900 frame, 30,000 s, H.264 + AAC, 4.699.639 byte, SHA-256 `fda3957d`), con lo stesso output del build debug; su soliso il render è stato completato con lo stesso esito (900 frame, 30,000 s) e il fotogramma a 18 s mostra il sottotitolo "Poi aggiunge musica, voce e sottotitoli.". Lanciato da una cartella diversa da quella dell'installazione, con un progetto senza `assets[]`, produce lo stesso video (270x480 in 1,73 s).
