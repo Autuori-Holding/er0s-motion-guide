@@ -319,6 +319,59 @@ fn node_frame(node: &serde_json::Value, parent: Frame) -> Result<Frame, String> 
     })
 }
 
+/// Base colour (0 if the material has no explicit factor) and packed PBR
+/// parameters for a glTF material index.
+fn material_props(doc: &serde_json::Value, index: Option<usize>) -> (u32, u32) {
+    let Some(mat) = index.and_then(|i| doc["materials"].as_array().and_then(|m| m.get(i))) else {
+        return (0, crate::scene::MAT_LEGACY);
+    };
+    let pbr = mat.get("pbrMetallicRoughness");
+    let col = match pbr
+        .and_then(|p| p.get("baseColorFactor"))
+        .and_then(|c| c.as_array())
+    {
+        Some(c) if c.len() >= 3 => {
+            let ch = |i: usize, d: f64| {
+                ((c.get(i)
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(d)
+                    .clamp(0.0, 1.0))
+                    * 255.0)
+                    .round() as u32
+            };
+            (ch(0, 1.0) << 16) | (ch(1, 1.0) << 8) | ch(2, 1.0)
+        }
+        _ => 0,
+    };
+    let f = |v: Option<&serde_json::Value>, d: f64| {
+        v.and_then(|x| x.as_f64())
+            .filter(|x| x.is_finite())
+            .unwrap_or(d)
+            .clamp(0.0, 1.0) as f32
+    };
+    let rough = f(pbr.and_then(|p| p.get("roughnessFactor")), 1.0);
+    let metal = f(pbr.and_then(|p| p.get("metallicFactor")), 1.0);
+    let emis_v = mat.get("emissiveFactor").and_then(|e| e.as_array());
+    let emis_luma = emis_v
+        .map(|a| {
+            a.iter()
+                .take(3)
+                .filter_map(|x| x.as_f64())
+                .fold(0.0f64, |m, x| m.max(x))
+        })
+        .unwrap_or(0.0);
+    let strength = mat
+        .get("extensions")
+        .and_then(|e| e.get("KHR_materials_emissive_strength"))
+        .and_then(|x| x.get("emissiveStrength"))
+        .and_then(|x| x.as_f64())
+        .unwrap_or(1.0)
+        .clamp(0.0, 80.0);
+    let emis = (emis_luma * strength).clamp(0.0, 1.0) as f32;
+    (col, crate::scene::pack_material(rough, metal, emis))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn walk(
     doc: &serde_json::Value,
     buffers: &[Vec<u8>],
@@ -327,6 +380,7 @@ fn walk(
     depth: usize,
     visits: &mut usize,
     out: &mut Vec<[V; 3]>,
+    mats: &mut Vec<(u32, u32)>,
 ) -> Result<(), String> {
     if depth > 64 {
         return Err("glTF node nesting too deep".into());
@@ -365,25 +419,35 @@ fn walk(
             if out.len() + indices.len() / 3 > MAX_TRIANGLES {
                 return Err("glTF exceeds the triangle budget".into());
             }
+            let props = material_props(
+                doc,
+                prim.get("material")
+                    .and_then(|m| m.as_u64())
+                    .map(|m| m as usize),
+            );
             for tri in indices.chunks(3) {
                 out.push([
                     frame.apply(positions[tri[0] as usize]),
                     frame.apply(positions[tri[1] as usize]),
                     frame.apply(positions[tri[2] as usize]),
                 ]);
+                mats.push(props);
             }
         }
     }
     if let Some(children) = node.get("children").and_then(|c| c.as_array()) {
         for c in children {
             let ci = c.as_u64().ok_or("child node index is not a number")? as usize;
-            walk(doc, buffers, ci, frame, depth + 1, visits, out)?;
+            walk(doc, buffers, ci, frame, depth + 1, visits, out, mats)?;
         }
     }
     Ok(())
 }
 
-fn parse_doc(doc: serde_json::Value, buffers: Vec<Vec<u8>>) -> Result<Tris, String> {
+fn parse_doc_full(
+    doc: serde_json::Value,
+    buffers: Vec<Vec<u8>>,
+) -> Result<(Tris, Vec<(u32, u32)>), String> {
     if let Some(version) = doc["asset"]["version"].as_str() {
         if version != "2.0" {
             return Err(format!("unsupported glTF version '{version}'"));
@@ -393,6 +457,7 @@ fn parse_doc(doc: serde_json::Value, buffers: Vec<Vec<u8>>) -> Result<Tris, Stri
     let scene = doc["scenes"].get(scene_idx).ok_or("glTF has no scene")?;
     let roots = scene["nodes"].as_array().ok_or("scene has no nodes")?;
     let mut out = Vec::new();
+    let mut mats = Vec::new();
     let mut visits = 0usize;
     for r in roots {
         let ri = r.as_u64().ok_or("scene node index is not a number")? as usize;
@@ -404,17 +469,25 @@ fn parse_doc(doc: serde_json::Value, buffers: Vec<Vec<u8>>) -> Result<Tris, Stri
             0,
             &mut visits,
             &mut out,
+            &mut mats,
         )?;
     }
     if out.is_empty() {
         return Err("glTF has no triangles".into());
     }
-    Ok(Arc::new(out))
+    Ok((Arc::new(out), mats))
+}
+
+fn parse_doc(doc: serde_json::Value, buffers: Vec<Vec<u8>>) -> Result<Tris, String> {
+    parse_doc_full(doc, buffers).map(|(tris, _)| tris)
 }
 
 /// Parse `.gltf` JSON text. External buffers come from `external` by uri;
 /// data-URI buffers are decoded here. Bufferless (GLB) documents fail.
-pub fn parse_gltf(text: &str, external: &HashMap<String, Vec<u8>>) -> Result<Tris, String> {
+pub fn parse_gltf_pbr(
+    text: &str,
+    external: &HashMap<String, Vec<u8>>,
+) -> Result<(Tris, Vec<(u32, u32)>), String> {
     if text.len() > MAX_ASSET_BYTES {
         return Err(format!(
             "glTF text exceeds the {MAX_ASSET_BYTES}-byte limit"
@@ -422,11 +495,15 @@ pub fn parse_gltf(text: &str, external: &HashMap<String, Vec<u8>>) -> Result<Tri
     }
     let doc: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
     let buffers = resolve_buffers(&doc, None, external)?;
-    parse_doc(doc, buffers)
+    parse_doc_full(doc, buffers)
+}
+
+pub fn parse_gltf(text: &str, external: &HashMap<String, Vec<u8>>) -> Result<Tris, String> {
+    parse_gltf_pbr(text, external).map(|(tris, _)| tris)
 }
 
 /// Parse a `.glb` binary container (JSON chunk plus optional BIN chunk).
-pub fn parse_glb(bytes: &[u8]) -> Result<Tris, String> {
+pub fn parse_glb_pbr(bytes: &[u8]) -> Result<(Tris, Vec<(u32, u32)>), String> {
     if bytes.len() > MAX_ASSET_BYTES {
         return Err(format!("GLB exceeds the {MAX_ASSET_BYTES}-byte limit"));
     }
@@ -458,7 +535,11 @@ pub fn parse_glb(bytes: &[u8]) -> Result<Tris, String> {
     let text = json.ok_or("GLB without JSON chunk")?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let buffers = resolve_buffers(&doc, Some(&bin), &HashMap::new())?;
-    parse_doc(doc, buffers)
+    parse_doc_full(doc, buffers)
+}
+
+pub fn parse_glb(bytes: &[u8]) -> Result<Tris, String> {
+    parse_glb_pbr(bytes).map(|(tris, _)| tris)
 }
 
 /// Read a file while enforcing the asset size cap before allocating.
@@ -521,10 +602,10 @@ fn external_buffer_path(dir: &Path, uri: &str) -> Result<std::path::PathBuf, Str
 
 /// Load a `.gltf` or `.glb` file from disk; external buffers resolve next to it
 /// and must stay inside the asset folder.
-pub fn load_gltf(path: &str) -> Result<Tris, String> {
+pub fn load_gltf_pbr(path: &str) -> Result<(Tris, Vec<(u32, u32)>), String> {
     let bytes = read_limited(Path::new(path))?;
     if bytes.starts_with(b"glTF") {
-        return parse_glb(&bytes);
+        return parse_glb_pbr(&bytes);
     }
     let text = String::from_utf8(bytes).map_err(|e| format!("{path}: not utf8: {e}"))?;
     let doc: serde_json::Value = serde_json::from_str(&text).map_err(|e| format!("{path}: {e}"))?;
@@ -558,7 +639,11 @@ pub fn load_gltf(path: &str) -> Result<Tris, String> {
             }
         }
     }
-    parse_gltf(&text, &external)
+    parse_gltf_pbr(&text, &external)
+}
+
+pub fn load_gltf(path: &str) -> Result<Tris, String> {
+    load_gltf_pbr(path).map(|(tris, _)| tris)
 }
 
 #[cfg(test)]
@@ -583,6 +668,22 @@ mod tests {
         near(tris[0][0], v(-0.5, 0.0, -0.5));
         near(tris[0][1], v(0.5, 0.0, -0.5));
         near(tris[0][2], v(0.0, 1.0, 0.5));
+    }
+
+    #[test]
+    fn material_factors_parse_into_packed_pbr() {
+        let doc = TRI_JSON.replace(
+            "\"name\":\"red\"",
+            "\"name\":\"red\",\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.8,0.2,0.1,1],\"metallicFactor\":0.75,\"roughnessFactor\":0.25},\"emissiveFactor\":[0.1,0.2,0.3]",
+        );
+        let (tris, mats) = parse_gltf_pbr(&doc, &HashMap::new()).unwrap();
+        assert_eq!(tris.len(), 1);
+        assert_eq!(mats.len(), 1);
+        assert_eq!(mats[0].0, (204 << 16) | (51 << 8) | 26);
+        assert!(crate::scene::is_pbr(mats[0].1));
+        assert!((crate::scene::material_metallic(mats[0].1) - 0.75).abs() < 0.01);
+        assert!((crate::scene::material_roughness(mats[0].1) - 0.25).abs() < 0.01);
+        assert!((crate::scene::material_emissive(mats[0].1) - 0.3).abs() < 0.01);
     }
 
     #[test]

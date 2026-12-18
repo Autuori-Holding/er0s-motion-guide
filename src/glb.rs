@@ -113,6 +113,7 @@ pub struct Primitive {
     pub weights: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     pub col: u32,
+    pub mat: u32,
 }
 
 pub struct Mesh {
@@ -383,21 +384,44 @@ impl Asset {
         Ok(out)
     }
 
-    fn material_col(&self, doc: &Value, index: Option<usize>) -> u32 {
-        let mat = index.and_then(|i| {
+    /// Base colour plus packed PBR material for a glTF material index.
+    /// Missing materials keep the legacy stylised shading.
+    fn material_pbr(&self, doc: &Value, index: Option<usize>) -> (u32, u32) {
+        let Some(mat) = index.and_then(|i| {
             doc.get("materials")
                 .and_then(|m| m.as_array())
                 .and_then(|m| m.get(i))
-        });
-        let c = mat
-            .and_then(|m| m.get("pbrMetallicRoughness"))
+        }) else {
+            return (0xcccccc, crate::scene::MAT_LEGACY);
+        };
+        let pbr = mat.get("pbrMetallicRoughness");
+        let c = pbr
             .and_then(|p| p.get("baseColorFactor"))
             .map(arr)
             .unwrap_or_default();
         let ch = |i: usize, d: f64| {
             ((c.get(i).copied().unwrap_or(d).clamp(0.0, 1.0)) * 255.0).round() as u32
         };
-        (ch(0, 0.8) << 16) | (ch(1, 0.8) << 8) | ch(2, 0.8)
+        let col = (ch(0, 0.8) << 16) | (ch(1, 0.8) << 8) | ch(2, 0.8);
+        let f = |v: Option<&Value>, d: f64| {
+            v.and_then(|x| x.as_f64())
+                .filter(|x| x.is_finite())
+                .unwrap_or(d)
+                .clamp(0.0, 1.0) as f32
+        };
+        let rough = f(pbr.and_then(|p| p.get("roughnessFactor")), 1.0);
+        let metal = f(pbr.and_then(|p| p.get("metallicFactor")), 1.0);
+        let emis_v = mat.get("emissiveFactor").map(arr).unwrap_or_default();
+        let emis_luma = emis_v.iter().take(3).fold(0.0f64, |m, x| m.max(*x));
+        let strength = mat
+            .get("extensions")
+            .and_then(|e| e.get("KHR_materials_emissive_strength"))
+            .and_then(|x| x.get("emissiveStrength"))
+            .and_then(|x| x.as_f64())
+            .unwrap_or(1.0)
+            .clamp(0.0, 80.0);
+        let emis = (emis_luma * strength).clamp(0.0, 1.0) as f32;
+        (col, crate::scene::pack_material(rough, metal, emis))
     }
 
     fn read_meshes(&self, doc: &Value) -> Result<Vec<Mesh>, String> {
@@ -443,12 +467,14 @@ impl Asset {
                     Some(i) => self.read(i as usize)?.iter().map(|x| *x as u32).collect(),
                     None => (0..count as u32).collect(),
                 };
+                let (col, mat) = self.material_pbr(doc, idx(&p, "material"));
                 let mut primitive = Primitive {
                     positions: pos.chunks(3).map(|c| v(c[0], c[1], c[2])).collect(),
                     joints: vec![[0, 0, 0, 0]; count],
                     weights: vec![[1.0, 0.0, 0.0, 0.0]; count],
                     indices,
-                    col: self.material_col(doc, idx(&p, "material")),
+                    col,
+                    mat,
                 };
                 for i in 0..count {
                     if joints.len() >= i * 4 + 4 {
@@ -802,26 +828,53 @@ impl Asset {
         self.triangles_from_locals(&local)
     }
 
+    /// PBR variant: (base colour, packed material, triangle).
+    pub fn pbr_triangles(&self, rotations: &[[f64; 3]]) -> Vec<(u32, u32, [V; 3])> {
+        let local = self.locals(rotations);
+        self.triangles_from_locals_pbr(&local)
+    }
+
+    pub fn pbr_triangles_animated(
+        &self,
+        anim: usize,
+        t: f64,
+        rotations: &[[f64; 3]],
+    ) -> Vec<(u32, u32, [V; 3])> {
+        let local = self.locals_at(rotations, Some((anim, t)));
+        self.triangles_from_locals_pbr(&local)
+    }
+
     fn triangles_from_locals(&self, local: &[Mat4]) -> Vec<(u32, [V; 3])> {
+        self.triangles_from_locals_pbr(local)
+            .into_iter()
+            .map(|(c, _, p)| (c, p))
+            .collect()
+    }
+
+    fn triangles_from_locals_pbr(&self, local: &[Mat4]) -> Vec<(u32, u32, [V; 3])> {
         let world = self.world(local);
         let mut out = Vec::new();
         for (ni, node) in self.nodes.iter().enumerate() {
-            let (Some(mi), Some(si)) = (node.mesh, node.skin) else {
+            let Some(mi) = node.mesh else {
                 continue;
             };
-            let (Some(mesh), Some(skin)) = (self.meshes.get(mi), self.skins.get(si)) else {
+            let Some(mesh) = self.meshes.get(mi) else {
                 continue;
             };
+            let skin = node.skin.and_then(|si| self.skins.get(si));
             let joint: Vec<Mat4> = skin
-                .joints
-                .iter()
-                .enumerate()
-                .map(|(j, n)| {
-                    let ibm = skin.ibm.get(j).copied().unwrap_or(IDENTITY);
-                    mul(world.get(*n).unwrap_or(&IDENTITY), &ibm)
+                .map(|skin| {
+                    skin.joints
+                        .iter()
+                        .enumerate()
+                        .map(|(j, n)| {
+                            let ibm = skin.ibm.get(j).copied().unwrap_or(IDENTITY);
+                            mul(world.get(*n).unwrap_or(&IDENTITY), &ibm)
+                        })
+                        .collect()
                 })
-                .collect();
-            let _ = ni;
+                .unwrap_or_default();
+            let node_world = world.get(ni).copied().unwrap_or(IDENTITY);
             for p in &mesh.primitives {
                 for tri in p.indices.chunks(3) {
                     if tri.len() < 3 {
@@ -836,23 +889,28 @@ impl Asset {
                         let Some(pos) = p.positions.get(vi) else {
                             continue;
                         };
-                        let (Some(jrow), Some(wrow)) = (p.joints.get(vi), p.weights.get(vi)) else {
-                            continue;
-                        };
-                        let mut acc = O;
-                        let mut sum = 0.0;
-                        for (j, w) in jrow.iter().zip(wrow.iter()) {
-                            let w = *w as f64;
-                            if w <= 0.0 {
+                        if skin.is_some() {
+                            let (Some(jrow), Some(wrow)) = (p.joints.get(vi), p.weights.get(vi))
+                            else {
                                 continue;
+                            };
+                            let mut acc = O;
+                            let mut sum = 0.0;
+                            for (j, w) in jrow.iter().zip(wrow.iter()) {
+                                let w = *w as f64;
+                                if w <= 0.0 {
+                                    continue;
+                                }
+                                let m = joint.get(*j as usize).unwrap_or(&IDENTITY);
+                                acc = acc + apply(m, *pos) * w;
+                                sum += w;
                             }
-                            let m = joint.get(*j as usize).unwrap_or(&IDENTITY);
-                            acc = acc + apply(m, *pos) * w;
-                            sum += w;
+                            pts[k] = if sum > 1e-9 { acc * (1.0 / sum) } else { *pos };
+                        } else {
+                            pts[k] = apply(&node_world, *pos);
                         }
-                        pts[k] = if sum > 1e-9 { acc * (1.0 / sum) } else { *pos };
                     }
-                    out.push((p.col, pts));
+                    out.push((p.col, p.mat, pts));
                 }
             }
         }
@@ -1004,12 +1062,17 @@ pub fn draw(
     match Asset::load_cached(path) {
         Ok(asset) => {
             let f = t.at(O, Basis::default());
-            for (c, [a, b, d]) in asset.triangles(rotations) {
-                scene.tri(
+            for (c, m, [a, b, d]) in asset.pbr_triangles(rotations) {
+                scene.tri_mat(
                     f.apply(a),
                     f.apply(b),
                     f.apply(d),
                     if col == 0 { c } else { col },
+                    if col == 0 {
+                        m
+                    } else {
+                        crate::scene::MAT_LEGACY
+                    },
                 );
             }
         }
@@ -1047,16 +1110,21 @@ pub fn draw_animated(
                     })
                 });
             let tris = match index {
-                Some(i) => asset.triangles_animated(i, anim_t, rotations),
-                None => asset.triangles(rotations),
+                Some(i) => asset.pbr_triangles_animated(i, anim_t, rotations),
+                None => asset.pbr_triangles(rotations),
             };
             let f = t.at(O, Basis::default());
-            for (c, [a, b, d]) in tris {
-                scene.tri(
+            for (c, m, [a, b, d]) in tris {
+                scene.tri_mat(
                     f.apply(a),
                     f.apply(b),
                     f.apply(d),
                     if col == 0 { c } else { col },
+                    if col == 0 {
+                        m
+                    } else {
+                        crate::scene::MAT_LEGACY
+                    },
                 );
             }
         }
@@ -1173,6 +1241,53 @@ mod tests {
         glb.extend_from_slice(&((12 + body.len()) as u32).to_le_bytes());
         glb.extend_from_slice(&body);
         glb
+    }
+
+    #[test]
+    fn glb_material_factors_become_pbr_triangles() {
+        let doc = serde_json::json!({
+            "asset": {"version": "2.0"},
+            "scene": 0,
+            "scenes": [{"nodes": [0]}],
+            "nodes": [{"mesh": 0}],
+            "meshes": [{"primitives": [{"attributes": {"POSITION": 0}, "indices": 1, "material": 0}]}],
+            "materials": [{
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.8, 0.2, 0.2, 1.0],
+                    "metallicFactor": 0.6,
+                    "roughnessFactor": 0.3
+                },
+                "emissiveFactor": [0.0, 0.5, 0.0]
+            }],
+            "accessors": [
+                {"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3"},
+                {"bufferView": 1, "componentType": 5123, "count": 3, "type": "SCALAR"}
+            ],
+            "bufferViews": [
+                {"buffer": 0, "byteOffset": 0, "byteLength": 36},
+                {"buffer": 0, "byteOffset": 36, "byteLength": 6}
+            ],
+            "buffers": [{"byteLength": 42}]
+        });
+        let mut bin = vec![0u8; 42];
+        for (i, x) in [-0.5f32, 0.0, 0.0, 0.5, 0.0, 0.0, 0.0, 1.0, 0.0]
+            .iter()
+            .enumerate()
+        {
+            bin[i * 4..i * 4 + 4].copy_from_slice(&x.to_le_bytes());
+        }
+        for (i, x) in [0u16, 1, 2].iter().enumerate() {
+            bin[36 + i * 2..38 + i * 2].copy_from_slice(&x.to_le_bytes());
+        }
+        let glb = glb_from_json(&doc.to_string(), &bin);
+        let asset = Asset::parse(&glb).unwrap();
+        let tris = asset.pbr_triangles(&[]);
+        assert_eq!(tris.len(), 1);
+        let (col, mat, _) = tris[0];
+        assert_eq!(col, (204 << 16) | (51 << 8) | 51);
+        assert!((crate::scene::material_metallic(mat) - 0.6).abs() < 0.01);
+        assert!((crate::scene::material_roughness(mat) - 0.3).abs() < 0.01);
+        assert!((crate::scene::material_emissive(mat) - 0.5).abs() < 0.01);
     }
 
     #[test]

@@ -40,6 +40,25 @@ pub fn pack_uniform(c: &Cam, shadow_pass: bool) -> Vec<u8> {
     out
 }
 
+/// Camera data for the volumetric post raymarch: 7 x vec4<f32> = 112 bytes.
+pub fn pack_cam_post(c: &Cam) -> Vec<u8> {
+    let f = |v: crate::math::V, w: f64| [v.x as f32, v.y as f32, v.z as f32, w as f32];
+    let rows: [[f32; 4]; 7] = [
+        f(c.eye, c.near_z),
+        f(c.forward, c.far_fog),
+        f(c.right, c.focal),
+        f(c.up, c.layer as f64),
+        f(c.sun, 0.0),
+        f(c.horizon, 0.0),
+        f(c.sky, 0.0),
+    ];
+    let mut out = Vec::with_capacity(112);
+    for r in rows.iter().flatten() {
+        out.extend_from_slice(&r.to_ne_bytes());
+    }
+    out
+}
+
 /// View a slice of plain numbers as bytes (only used with f32 / u32).
 fn as_bytes<T: Copy>(s: &[T]) -> &[u8] {
     // SAFETY: T is a plain Copy numeric type here, u8 has alignment 1, length is exact.
@@ -187,6 +206,7 @@ pub struct Gpu {
     post: wgpu::RenderPipeline,
     post_bg: wgpu::BindGroup,
     u_post: wgpu::Buffer,
+    u_cam: wgpu::Buffer,
     staging: Vec<wgpu::Buffer>,
     u_main: wgpu::Buffer,
     u_shadow: wgpu::Buffer,
@@ -307,7 +327,7 @@ impl Gpu {
         // One chunk = one storage binding. Bigger scenes simply use more chunks.
         let max_chunk =
             (limits.max_storage_buffer_binding_size as usize).min(limits.max_buffer_size as usize);
-        let chunk_tris = (max_chunk / 48).clamp(1, 8_000_000);
+        let chunk_tris = (max_chunk / 64).clamp(1, 8_000_000);
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: None,
             required_features: wgpu::Features::empty(),
@@ -614,7 +634,13 @@ impl Gpu {
         });
         let u_post = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
-            size: 64,
+            size: 48,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let u_cam = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post camera"),
+            size: 112,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -638,6 +664,10 @@ impl Gpu {
                     binding: 3,
                     resource: wgpu::BindingResource::TextureView(&depth_view),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: u_cam.as_entire_binding(),
+                },
             ],
         });
 
@@ -649,7 +679,7 @@ impl Gpu {
             &u_shadow,
             None,
             ov_cap * 48,
-            ov_cap * 8,
+            ov_cap * 16,
         );
 
         let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -677,6 +707,7 @@ impl Gpu {
             post,
             post_bg,
             u_post,
+            u_cam,
             staging,
             u_main,
             u_shadow,
@@ -709,7 +740,7 @@ impl Gpu {
             );
             self.chunks.push(c);
         }
-        let (need_t, need_m) = (tris * 48, tris * 8);
+        let (need_t, need_m) = (tris * 48, tris * 16);
         let c = &self.chunks[ci];
         if need_t <= c.tri_cap && need_m <= c.meta_cap {
             return;
@@ -721,7 +752,7 @@ impl Gpu {
         let m = need_m
             .max(c.meta_cap)
             .next_power_of_two()
-            .min(self.chunk_tris * 8);
+            .min(self.chunk_tris * 16);
         self.chunks[ci] = new_chunk(
             &self.device,
             &self.surface,
@@ -757,7 +788,7 @@ impl Gpu {
             self.tri_scratch.clear();
             self.meta_scratch.clear();
             self.tri_scratch.reserve(part.len() * 12);
-            self.meta_scratch.reserve(part.len() * 2);
+            self.meta_scratch.reserve(part.len() * 4);
             for f in part {
                 for p in [f.a, f.b, f.c] {
                     self.tri_scratch
@@ -765,6 +796,8 @@ impl Gpu {
                 }
                 self.meta_scratch.push(f.col);
                 self.meta_scratch.push(f.group);
+                self.meta_scratch.push(f.mat);
+                self.meta_scratch.push(0);
             }
             self.ensure_chunk(ci, part.len());
             let c = &self.chunks[ci];
@@ -790,6 +823,8 @@ impl Gpu {
                 }
                 self.meta_scratch.push(f.col);
                 self.meta_scratch.push(f.group);
+                self.meta_scratch.push(f.mat);
+                self.meta_scratch.push(0);
             }
             self.queue
                 .write_buffer(&self.ov.tris, 0, as_bytes(&self.tri_scratch));
@@ -800,6 +835,7 @@ impl Gpu {
             .write_buffer(&self.u_main, 0, &pack_uniform(cam, false));
         self.queue
             .write_buffer(&self.u_shadow, 0, &pack_uniform(cam, true));
+        self.queue.write_buffer(&self.u_cam, 0, &pack_cam_post(cam));
 
         let slot = self.next_slot;
         self.next_slot = (slot + 1) % RING;
@@ -868,7 +904,8 @@ impl Gpu {
                     view: &self.depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+                        // The post pass reads depth for volumetric scattering.
+                        store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
                 }),
@@ -976,13 +1013,16 @@ impl Gpu {
         shafts: f64,
         film_grade: f64,
     ) {
-        let _ = (fog_color, fog_power);
-        let mut data = Vec::with_capacity(32);
+        let mut data = Vec::with_capacity(48);
         for x in [threshold, bloom, radius, fog] {
             data.extend_from_slice(&(x as f32).to_ne_bytes());
         }
         // p1: shaft strength, sun screen position (x, y), filmic grade.
         for x in [shafts, 0.70, 0.16, film_grade] {
+            data.extend_from_slice(&(x as f32).to_ne_bytes());
+        }
+        // p2: fog colour (r, g, b), falloff scale.
+        for x in [fog_color[0], fog_color[1], fog_color[2], fog_power] {
             data.extend_from_slice(&(x as f32).to_ne_bytes());
         }
         self.queue.write_buffer(&self.u_post, 0, &data);
@@ -1074,6 +1114,30 @@ mod tests {
     }
 
     #[test]
+    fn post_camera_uniform_is_112_bytes() {
+        let c = Cam {
+            eye: v(1.0, 2.0, 3.0),
+            right: X,
+            up: Y,
+            forward: v(0.0, 0.0, -1.0),
+            sun: v(0.2, 0.9, 0.1),
+            sky: O,
+            horizon: O,
+            focal: 500.0,
+            far_fog: 45.0,
+            dist: 4.0,
+            near_z: 0.035,
+            shadows: false,
+            width: 64,
+            height: 64,
+            layer: 0,
+        };
+        let b = pack_cam_post(&c);
+        assert_eq!(b.len(), 112);
+        assert!((f32::from_ne_bytes(b[0..4].try_into().unwrap()) - 1.0).abs() < 1e-6);
+    }
+
+    #[test]
     fn light_matrix_maps_casters_into_unit_cube() {
         let tri = |p: V| Face {
             a: p,
@@ -1081,6 +1145,7 @@ mod tests {
             c: p + v(0.0, 1.0, 0.0),
             col: 0,
             group: 4,
+            mat: 0,
         };
         let faces = [tri(v(0.0, 0.0, 0.0)), tri(v(4.0, 2.0, 1.0))];
         let (m, rad) = light_matrix(v(0.65, 0.83, 0.42).unit(), &faces).unwrap();
