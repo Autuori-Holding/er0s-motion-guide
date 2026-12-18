@@ -74,3 +74,39 @@ SRT: 7 righe da 00:00:00,800 a 00:00:29,884, nessuna sovrapposizione
 I fotogrammi a 2 s e 8 s sono stati aperti e guardati: il testo dei sottotitoli è bruciato nel video, il formato è verticale e la scena mostra i due personaggi al tavolo dello studio.
 
 Con il pacchetto della release `v0.5.0` installato da GitHub con `install.sh` (checksum verificato) in `~/.local/er0s-motion-guide`, il binario `~/.local/er0s-motion-guide/er0s-motion-guide` ha reso lo stesso copione in 13,9 s su CPU (1080x1920, 900 frame, 30,000 s, H.264 + AAC, 4.699.639 byte, SHA-256 `fda3957d`), con lo stesso output del build debug; su soliso il render è stato completato con lo stesso esito (900 frame, 30,000 s) e il fotogramma a 18 s mostra il sottotitolo "Poi aggiunge musica, voce e sottotitoli.". Lanciato da una cartella diversa da quella dell'installazione, con un progetto senza `assets[]`, produce lo stesso video (270x480 in 1,73 s).
+
+## Generatore Shorts a 5 blocchi da schermate intere (t3p)
+
+Per i video con schermate intere del prodotto (struttura del riferimento scelto
+da Ciro, vedi `docs/SHORTS-SOGLIA-9.md`) c'e' un comando dedicato:
+
+```bash
+er0s-motion-guide shorts examples/shorts-er0s.json --out renders/shorts-er0s.mp4
+er0s-motion-guide shorts examples/shorts-er0s.json --scale 0.25 --out renders/shorts-er0s-prova.mp4
+er0s-motion-guide shorts examples/shorts-er0s.json --check
+```
+
+Lo spec JSON dichiara i 5 blocchi: `opening` (gancio), `promise` (due righe con
+`keyword` colorata), `cards` (3 schede con elementi che si accendono uno alla
+volta), `screens` (elenco di schermate PNG intere con `highlight` normalizzato
+0..1 e didascalia, 2-3 s ciascuna), `closing` (nome, indirizzo, prova, prezzo,
+CTA) e `narration` (frasi intere per voce e sottotitoli). Il generatore compone
+le schermate senza crop, scurisce fuori dal riquadro evidenziato, brucia testi
+e sottotitoli con ASS, sintetizza voce e musica, normalizza a -16 LUFS e scrive
+`<out>.qa.json`.
+
+Anche il render Project IR accetta `--shorts-qa`: controlla prima durata,
+verticale, ritmo dei tagli 2-4 s, gancio entro 2 s con numero, sottotitoli a
+frasi intere, un solo soggetto evidenziato, CTA negli ultimi 3 s; dopo il
+render misura loudness (`ffmpeg ebur128`) e durata (`ffprobe`) e fallisce se un
+criterio non passa. `fixtures/screens/` contiene 5 mockup di esempio generati
+da `tools/make_screen_fixtures.py`; il copione `examples/ai-cose-vere-30s.json`
+e' stato aggiornato a 10 inquadrature da 3 s con gancio numerato e CTA finale.
+
+Prova del 18/12: `shorts examples/shorts-er0s.json --scale 0.25` produce 33,5 s
+(1005 frame, 270x480, H.264 + AAC) e il render pieno `shorts ... --out` produce
+33,5 s 1080x1920 30 fps H.264 + AAC (1,1 MB), entrambi con QA PASS su 10 criteri
+e -16,3 LUFS; fotogrammi a 1, 4,5, 8, 12, 17, 22, 27 e 32 s guardati a vista
+(testi non tagliati, schermata intera con riquadro giallo, chiusura con CTA). Anche
+`--project examples/ai-cose-vere-30s.json --shorts-qa` passa i 10 criteri a
+-16,3 LUFS.
