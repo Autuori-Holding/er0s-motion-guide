@@ -753,7 +753,10 @@ fn open_project_editor(
 }
 
 fn projects_json(current: Option<&StdPath>) -> String {
-    let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    let cwd = std::env::current_dir()
+        .ok()
+        .and_then(|p| p.canonicalize().ok())
+        .unwrap_or_else(|| PathBuf::from("."));
     let mut seen: Vec<PathBuf> = Vec::new();
     for dir in ["examples", "projects"] {
         let base = cwd.join(dir);
@@ -791,7 +794,7 @@ fn projects_json(current: Option<&StdPath>) -> String {
             .strip_prefix(&cwd)
             .unwrap_or(&path)
             .to_string_lossy()
-            .to_string();
+            .replace('\\', "/");
         projects.push(serde_json::json!({
             "id": rel,
             "path": rel,
