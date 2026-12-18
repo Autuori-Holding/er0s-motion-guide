@@ -1,0 +1,845 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>er0s motion guide · studio di montaggio</title>
+<style>
+  :root {
+    --bg: #0a0c11;
+    --panel: #11151d;
+    --panel2: #0d1118;
+    --line: #1f2733;
+    --ink: #e7ecf5;
+    --dim: #7c8798;
+    --accent: #7fb2ff;
+    --warm: #ffb27f;
+    --ok: #77d39a;
+    --shot: #2a4a73;
+    --sub: #4a3a6e;
+    --audio: #3d5a3a;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 13px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    display: grid;
+    grid-template-rows: auto 1fr auto;
+    height: 100vh;
+    overflow: hidden;
+  }
+  header {
+    display: flex;
+    align-items: baseline;
+    gap: 14px;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--line);
+    background: var(--panel);
+  }
+  header h1 { font-size: 13px; font-weight: 600; margin: 0; letter-spacing: .02em; }
+  header .film { color: var(--accent); }
+  header .state { color: var(--dim); font-size: 11px; }
+  header .state.ok { color: var(--ok); }
+  header .state.err { color: var(--warm); }
+  header .time { margin-left: auto; color: var(--dim); font-variant-numeric: tabular-nums; }
+  header .time b { color: var(--ink); font-weight: 600; }
+  main { display: grid; grid-template-columns: 1fr 380px; min-height: 0; }
+  .stage {
+    position: relative;
+    display: grid;
+    place-items: center;
+    min-height: 0;
+    padding: 14px;
+    background: radial-gradient(1200px 600px at 50% 0%, #10151f 0%, #0a0c11 60%);
+  }
+  .stage img {
+    max-width: 100%;
+    max-height: 100%;
+    height: auto;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: #000;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, .55);
+  }
+  .stage.busy img { opacity: .55; }
+  .badge {
+    position: absolute;
+    top: 22px;
+    left: 22px;
+    padding: 3px 8px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    color: var(--dim);
+    background: rgba(10, 12, 17, .72);
+    font-size: 11px;
+    letter-spacing: .04em;
+    text-transform: uppercase;
+    opacity: 0;
+    transition: opacity .18s ease;
+  }
+  .stage.busy .badge { opacity: 1; }
+  aside {
+    border-left: 1px solid var(--line);
+    background: var(--panel);
+    padding: 12px;
+    overflow: auto;
+  }
+  aside h2 {
+    margin: 14px 4px 8px;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--dim);
+    letter-spacing: .12em;
+    text-transform: uppercase;
+  }
+  aside h2:first-child { margin-top: 2px; }
+  .card {
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: var(--panel2);
+    padding: 8px;
+    margin-bottom: 6px;
+  }
+  .card.sel { border-color: var(--accent); background: #131b28; }
+  .card .top { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+  .card .name { flex: 1; min-width: 0; }
+  .card input[type="text"], .card input[type="number"] {
+    width: 100%;
+    background: #0a0e14;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    padding: 3px 5px;
+  }
+  .card .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin-top: 5px; }
+  .card label { display: block; color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .06em; }
+  .card .btns { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+  button.ctl, button.mini {
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: #151b25;
+    color: var(--ink);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+  }
+  button.mini { height: 22px; padding: 0 6px; font-size: 11px; }
+  button.ctl:hover, button.mini:hover { border-color: #34435a; }
+  button.ctl:active, button.mini:active { background: #1b2331; }
+  button.mini.danger { color: var(--warm); }
+  button.mini.primary { border-color: var(--accent); color: var(--accent); }
+  button.ctl:disabled, button.mini:disabled { opacity: .35; cursor: default; }
+  .hint { color: var(--dim); font-size: 11px; }
+  .hint kbd {
+    border: 1px solid var(--line);
+    border-bottom-width: 2px;
+    border-radius: 3px;
+    padding: 0 4px;
+    color: var(--ink);
+    font: inherit;
+    font-size: 10px;
+  }
+  footer {
+    border-top: 1px solid var(--line);
+    background: var(--panel);
+    padding: 8px 18px 12px;
+    display: grid;
+    gap: 6px;
+  }
+  .row { display: flex; align-items: center; gap: 8px; }
+  input[type="range"] {
+    -webkit-appearance: none;
+    appearance: none;
+    width: 100%;
+    height: 20px;
+    background: transparent;
+    cursor: pointer;
+  }
+  input[type="range"]::-webkit-slider-runnable-track { height: 3px; background: #2a3547; border-radius: 2px; }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none;
+    width: 13px; height: 13px; margin-top: -5px;
+    border-radius: 50%; background: var(--accent); border: 2px solid #0a0c11;
+  }
+  input[type="range"]::-moz-range-track { height: 3px; background: #2a3547; border-radius: 2px; }
+  input[type="range"]::-moz-range-thumb {
+    width: 11px; height: 11px; border-radius: 50%;
+    background: var(--accent); border: 2px solid #0a0c11;
+  }
+  .tracks {
+    position: relative;
+    display: grid;
+    gap: 3px;
+    padding-left: 64px;
+    user-select: none;
+  }
+  .track { position: relative; height: 26px; background: #0c1017; border: 1px solid var(--line); border-radius: 3px; overflow: hidden; }
+  .track .label {
+    position: absolute; left: -64px; top: 0; width: 58px; height: 26px;
+    display: flex; align-items: center; color: var(--dim); font-size: 10px; text-transform: uppercase; letter-spacing: .06em;
+  }
+  .block {
+    position: absolute; top: 2px; bottom: 2px;
+    border-radius: 2px; padding: 2px 5px;
+    font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    border: 1px solid rgba(255, 255, 255, .14);
+    cursor: pointer;
+  }
+  .block.shot { background: var(--shot); }
+  .block.shot.sel { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+  .block.sub { background: var(--sub); }
+  .block.audio { background: var(--audio); }
+  .playhead {
+    position: absolute; top: 0; bottom: 0; width: 1px; left: 64px;
+    background: var(--warm); pointer-events: none;
+  }
+  .playhead::before {
+    content: ""; position: absolute; top: -1px; left: -4px;
+    border: 4px solid transparent; border-top-color: var(--warm);
+  }
+  .toast { position: fixed; right: 16px; bottom: 16px; background: #1b2331; border: 1px solid var(--line); padding: 6px 10px; border-radius: 4px; display: none; }
+  .toast.on { display: block; }
+  @media (max-width: 820px) {
+    html, body { height: auto; min-height: 100%; }
+    body { display: block; overflow: auto; }
+    header { flex-wrap: wrap; gap: 4px 12px; padding: 10px 14px; }
+    header .time { margin-left: 0; width: 100%; }
+    main { display: flex; flex-direction: column; }
+    .stage { min-height: 190px; height: 44vw; max-height: 300px; padding: 10px; }
+    aside { border-left: 0; border-top: 1px solid var(--line); overflow: visible; padding: 10px 12px; }
+    footer { padding: 8px 12px 10px; }
+    footer .row { flex-wrap: wrap; gap: 6px; }
+    footer .row > .hint:not(#durata) { display: none; }
+    footer .row > #durata { margin-left: auto !important; }
+    .tracks { padding-left: 0; }
+    .track .label { display: none; }
+    .playhead { left: 0; }
+    button.ctl, button.mini { min-height: 30px; }
+    button.mini { padding: 0 9px; }
+    .block { font-size: 9px; padding: 2px 4px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>er0s motion guide <span class="film" id="film">film</span></h1>
+  <span class="state" id="state">studio</span>
+  <span class="time"><b id="tc">00:00.00</b> · frame <b id="frame">0</b> / <span id="last">0</span></span>
+</header>
+<main>
+  <div class="stage" id="stage">
+    <span class="badge">disegno</span>
+    <img id="still" alt="anteprima del fotogramma" src="">
+  </div>
+  <aside>
+    <h2>Inquadrature <span class="hint" id="shotSummary"></span></h2>
+    <div id="shots"></div>
+    <div class="row">
+      <button class="mini" id="duplicate" title="Duplica l'inquadratura selezionata">+ Duplica</button>
+      <button class="mini" id="splitBtn" title="Dividi l'inquadratura al cursore">Dividi al cursore</button>
+      <button class="mini" id="reset" title="Ripristina il montaggio iniziale">Ripristina</button>
+    </div>
+    <h2>Sottotitoli</h2>
+    <div id="subs"></div>
+    <button class="mini" id="addSub">+ Aggiungi sottotitolo</button>
+    <h2>Audio</h2>
+    <div id="audio"></div>
+    <button class="mini" id="addAudio">+ Aggiungi traccia audio</button>
+    <h2>Salvataggio</h2>
+    <div class="hint">
+      Il montaggio viene salvato in <code>~/.cache/er0s-editor/&lt;film&gt;/edit.json</code>.<br>
+      Per renderizzarlo: <code>er0s-motion-guide &lt;film&gt; --edit &lt;file&gt; --out film.mp4</code>
+    </div>
+  </aside>
+</main>
+<footer>
+  <div class="row">
+    <button class="ctl" id="first" title="Inizio">|&lt;</button>
+    <button class="ctl" id="back" title="Un secondo indietro">&minus;1s</button>
+    <button class="ctl" id="play" title="Riproduci">&#9654;</button>
+    <button class="ctl" id="fwd" title="Un secondo avanti">+1s</button>
+    <button class="ctl" id="end" title="Fine">&gt;|</button>
+    <span class="hint"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> fotogramma · <kbd>spazio</kbd> play · <kbd>shift</kbd> un secondo · trascina i blocchi per riordinare</span>
+    <span class="hint" id="durata" style="margin-left:auto"></span>
+  </div>
+  <input type="range" id="scrub" min="0" max="0" value="0" step="1">
+  <div class="tracks" id="tracks">
+    <div class="track"><span class="label">Shot</span><div id="trackShots"></div></div>
+    <div class="track"><span class="label">Testi</span><div id="trackSubs"></div></div>
+    <div class="track"><span class="label">Audio</span><div id="trackAudio"></div></div>
+    <div class="playhead" id="playhead"></div>
+  </div>
+</footer>
+<div class="toast" id="toast"></div>
+<script>
+(() => {
+  const $ = (id) => document.getElementById(id);
+  const stage = $("stage");
+  const still = $("still");
+  const scrub = $("scrub");
+  const filmLabel = $("film");
+  const tc = $("tc");
+  const frameLabel = $("frame");
+  const lastLabel = $("last");
+  const shotsBox = $("shots");
+  const subsBox = $("subs");
+  const audioBox = $("audio");
+  const playBtn = $("play");
+  const stateLabel = $("state");
+  const playhead = $("playhead");
+  const toast = $("toast");
+
+  let fps = 30;
+  let base = { shots: [], film: "", frames: 1 };
+  let edit = { version: 1, film: "", shots: [], subtitles: [], audio: [] };
+  let sourceLengths = [];
+  let selected = 0;
+  let current = 0;
+  let playing = false;
+  let timer = 0;
+  let pending = 0;
+  let cache = new Map();
+  let version = 0;
+  let saveChain = Promise.resolve();
+  let lastSent = "";
+
+  const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+  const seconds = (f) => f / fps;
+  const frames = () => Math.max(1, edit.shots.reduce((n, s) => n + Math.max(0, (s.out_frame | 0) - (s.in_frame | 0)), 0));
+  const shotLen = (s) => Math.max(0, (s.out_frame | 0) - (s.in_frame | 0));
+  const shotStart = (i) => edit.shots.slice(0, i).reduce((n, s) => n + shotLen(s), 0);
+
+  function timecode(f) {
+    const s = seconds(f);
+    const m = Math.floor(s / 60);
+    const rest = s - m * 60;
+    return String(m).padStart(2, "0") + ":" + rest.toFixed(2).padStart(5, "0");
+  }
+
+  function toastMsg(text, isErr) {
+    toast.textContent = text;
+    toast.style.borderColor = isErr ? "var(--warm)" : "var(--line)";
+    toast.classList.add("on");
+    clearTimeout(toast._t);
+    toast._t = setTimeout(() => toast.classList.remove("on"), 1800);
+  }
+
+  function setState(text, cls) {
+    stateLabel.textContent = text;
+    stateLabel.className = "state " + (cls || "");
+  }
+
+  // Queue a POST of the current edit and resolve when the server owns it.
+  function pushEdit(note) {
+    version++;
+    cache.clear();
+    const total = frames();
+    current = clamp(current, 0, total - 1);
+    renderAll();
+    const snapshot = JSON.stringify(edit);
+    lastSent = snapshot;
+    setState("salvo…", "");
+    saveChain = saveChain.then(async () => {
+      const body = lastSent;
+      try {
+        const r = await fetch("/edit.json", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body,
+        });
+        const text = await r.text();
+        if (!r.ok) {
+          setState("errore: " + text, "err");
+          toastMsg(text, true);
+          return;
+        }
+        if (body === lastSent) {
+          setState("salvato", "ok");
+          if (note) toastMsg(note);
+        }
+      } catch (e) {
+        setState("rete: " + e, "err");
+        toastMsg("salvataggio fallito: " + e, true);
+      }
+    });
+    show(current, true);
+    return saveChain;
+  }
+
+  function show(f, immediate) {
+    const total = frames();
+    current = clamp(Math.round(f), 0, total - 1);
+    scrub.max = String(total - 1);
+    scrub.value = String(current);
+    frameLabel.textContent = String(current);
+    lastLabel.textContent = String(total - 1);
+    tc.textContent = timecode(current);
+    $("durata").textContent = "durata " + (total / fps).toFixed(2) + " s · " + total + " fotogrammi";
+    const sel = activeShot();
+    if (sel >= 0 && sel !== selected) {
+      selected = sel;
+      markSelected();
+    } else {
+      $("splitBtn").disabled = !canSplit();
+    }
+    updatePlayhead();
+    clearTimeout(pending);
+    const key = version + ":" + current;
+    const paint = () => {
+      if (cache.has(key)) {
+        still.src = cache.get(key);
+        stage.classList.remove("busy");
+        return;
+      }
+      stage.classList.add("busy");
+      const src = "/frame.png?f=" + current + "&v=" + version;
+      cache.set(key, src);
+      still.src = src;
+    };
+    pending = setTimeout(() => {
+      saveChain.then(paint, paint);
+    }, immediate ? 0 : 140);
+  }
+
+  function activeShot() {
+    let at = 0;
+    for (let i = 0; i < edit.shots.length; i++) {
+      const l = shotLen(edit.shots[i]);
+      if (current >= at && current < at + l) return i;
+      at += l;
+    }
+    return edit.shots.length ? edit.shots.length - 1 : -1;
+  }
+
+  function markSelected() {
+    shotsBox.querySelectorAll(".card").forEach((el) => {
+      el.classList.toggle("sel", Number(el.dataset.i) === selected);
+    });
+    document.querySelectorAll("#trackShots .block").forEach((el) => {
+      el.classList.toggle("sel", Number(el.dataset.i) === selected);
+    });
+    $("splitBtn").disabled = !canSplit();
+  }
+
+  function canSplit() {
+    if (selected < 0 || selected >= edit.shots.length) return false;
+    const off = current - shotStart(selected);
+    return off > 0 && off < shotLen(edit.shots[selected]);
+  }
+
+  function moveShot(i, d) {
+    const j = i + d;
+    if (j < 0 || j >= edit.shots.length) return;
+    const [s] = edit.shots.splice(i, 1);
+    edit.shots.splice(j, 0, s);
+    selected = j;
+    pushEdit("inquadratura spostata");
+  }
+
+  function splitShot() {
+    if (!canSplit()) return;
+    const s = edit.shots[selected];
+    const off = current - shotStart(selected);
+    const cut = s.in_frame + off;
+    const right = { ...s, name: s.name + " B", in_frame: cut };
+    s.out_frame = cut;
+    edit.shots.splice(selected + 1, 0, right);
+    selected = selected + 1;
+    pushEdit("inquadratura divisa");
+  }
+
+  function duplicateShot() {
+    if (selected < 0 || !edit.shots[selected]) return;
+    const copy = { ...edit.shots[selected], name: edit.shots[selected].name + " copia" };
+    edit.shots.splice(selected + 1, 0, copy);
+    selected = selected + 1;
+    pushEdit("inquadratura duplicata");
+  }
+
+  function deleteShot(i) {
+    if (edit.shots.length <= 1) {
+      toastMsg("Serve almeno un'inquadratura", true);
+      return;
+    }
+    edit.shots.splice(i, 1);
+    selected = clamp(selected, 0, edit.shots.length - 1);
+    pushEdit("inquadratura eliminata");
+  }
+
+  function bindNumber(input, min, max, setter) {
+    input.addEventListener("change", () => {
+      let v = Math.round(Number(input.value));
+      if (!Number.isFinite(v)) v = min;
+      v = clamp(v, min, max);
+      setter(v);
+      input.value = String(v);
+    });
+  }
+
+  function renderShots() {
+    shotsBox.innerHTML = "";
+    $("shotSummary").textContent = "· " + edit.shots.length;
+    edit.shots.forEach((s, i) => {
+      const srcLen = sourceLengths[s.source] || s.out_frame;
+      const card = document.createElement("div");
+      card.className = "card" + (i === selected ? " sel" : "");
+      card.dataset.i = String(i);
+      card.innerHTML = `
+        <div class="top">
+          <input type="text" class="name" value="">
+          <button class="mini up" title="Su">▲</button>
+          <button class="mini down" title="Giù">▼</button>
+        </div>
+        <div class="grid2">
+          <div><label>entrata (frame sorgente)</label><input type="number" class="in" min="0" step="1"></div>
+          <div><label>uscita (esclusa)</label><input type="number" class="out" min="1" step="1"></div>
+        </div>
+        <div class="btns">
+          <button class="mini split">Dividi</button>
+          <button class="mini dup">Duplica</button>
+          <button class="mini danger del">Elimina</button>
+          <span class="hint">sorgente ${s.source + 1}: ${escapeHtml((base.shots[s.source] || {}).name || "")} (${sourceLengths[s.source] || 0} f)</span>
+        </div>`;
+      const nameInput = card.querySelector(".name");
+      nameInput.value = s.name;
+      nameInput.addEventListener("change", () => {
+        s.name = nameInput.value.trim() || ("Shot " + (i + 1));
+        pushEdit();
+      });
+      const inInput = card.querySelector(".in");
+      const outInput = card.querySelector(".out");
+      inInput.value = String(s.in_frame);
+      outInput.value = String(s.out_frame);
+      bindNumber(inInput, 0, Math.max(0, s.out_frame - 1), (v) => {
+        s.in_frame = v;
+        pushEdit("entrata aggiornata");
+      });
+      bindNumber(outInput, s.in_frame + 1, srcLen, (v) => {
+        s.out_frame = v;
+        pushEdit("uscita aggiornata");
+      });
+      card.querySelector(".up").onclick = (e) => { e.stopPropagation(); moveShot(i, -1); };
+      card.querySelector(".down").onclick = (e) => { e.stopPropagation(); moveShot(i, 1); };
+      card.querySelector(".split").onclick = (e) => {
+        e.stopPropagation();
+        selected = i;
+        splitShot();
+      };
+      card.querySelector(".dup").onclick = (e) => {
+        e.stopPropagation();
+        selected = i;
+        duplicateShot();
+      };
+      card.querySelector(".del").onclick = (e) => {
+        e.stopPropagation();
+        deleteShot(i);
+      };
+      card.onclick = () => {
+        selected = i;
+        stop();
+        show(shotStart(i), true);
+        markSelected();
+      };
+      shotsBox.appendChild(card);
+    });
+    markSelected();
+  }
+
+  function renderSubs() {
+    subsBox.innerHTML = "";
+    edit.subtitles.forEach((c, i) => {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div class="grid2">
+          <div><label>inizio (s)</label><input type="number" class="start" step="0.1" min="0"></div>
+          <div><label>fine (s)</label><input type="number" class="end" step="0.1" min="0"></div>
+        </div>
+        <div style="margin-top:5px"><label>testo</label><input type="text" class="text"></div>
+        <div class="btns"><button class="mini danger del">Elimina</button></div>`;
+      const start = card.querySelector(".start");
+      const end = card.querySelector(".end");
+      const text = card.querySelector(".text");
+      start.value = Number(c.start_s).toFixed(2);
+      end.value = Number(c.end_s).toFixed(2);
+      text.value = c.text;
+      start.addEventListener("change", () => {
+        const v = Math.max(0, Number(start.value) || 0);
+        c.start_s = Math.min(v, Math.max(0, c.end_s - 0.1));
+        start.value = c.start_s.toFixed(2);
+        pushEdit();
+      });
+      end.addEventListener("change", () => {
+        const v = Math.max(0, Number(end.value) || 0);
+        c.end_s = Math.max(v, c.start_s + 0.1);
+        end.value = c.end_s.toFixed(2);
+        pushEdit();
+      });
+      text.addEventListener("change", () => {
+        const v = text.value.trim();
+        if (!v) { text.value = c.text; toastMsg("Il testo non può essere vuoto", true); return; }
+        c.text = v;
+        pushEdit();
+      });
+      card.querySelector(".del").onclick = () => {
+        edit.subtitles.splice(i, 1);
+        pushEdit("sottotitolo eliminato");
+      };
+      subsBox.appendChild(card);
+    });
+    if (!edit.subtitles.length) {
+      const p = document.createElement("div");
+      p.className = "hint";
+      p.textContent = "Nessun sottotitolo. Aggiungine uno al cursore.";
+      subsBox.appendChild(p);
+    }
+  }
+
+  function renderAudio() {
+    audioBox.innerHTML = "";
+    edit.audio.forEach((t, i) => {
+      const card = document.createElement("div");
+      card.className = "card";
+      card.innerHTML = `
+        <div><label>nome</label><input type="text" class="tname"></div>
+        <div style="margin-top:5px"><label>file audio (WAV/MP3, path locale)</label><input type="text" class="path"></div>
+        <div class="grid2">
+          <div><label>inizio (s)</label><input type="number" class="start" step="0.1" min="0"></div>
+          <div><label>guadagno</label><input type="number" class="gain" step="0.05" min="0" max="4"></div>
+        </div>
+        <div class="btns">
+          <label class="hint" style="display:flex;align-items:center;gap:4px"><input type="checkbox" class="mute"> muto</label>
+          <button class="mini danger del">Elimina</button>
+        </div>`;
+      const tname = card.querySelector(".tname");
+      const path = card.querySelector(".path");
+      const start = card.querySelector(".start");
+      const gain = card.querySelector(".gain");
+      const mute = card.querySelector(".mute");
+      tname.value = t.name || "";
+      path.value = t.path || "";
+      start.value = Number(t.start_s || 0).toFixed(2);
+      gain.value = Number(t.gain ?? 1).toFixed(2);
+      mute.checked = !!t.mute;
+      tname.addEventListener("change", () => { t.name = tname.value.trim(); pushEdit(); });
+      path.addEventListener("change", () => { t.path = path.value.trim(); pushEdit(); });
+      start.addEventListener("change", () => { t.start_s = Math.max(0, Number(start.value) || 0); start.value = t.start_s.toFixed(2); pushEdit(); });
+      gain.addEventListener("change", () => { t.gain = clamp(Number(gain.value) || 0, 0, 4); gain.value = t.gain.toFixed(2); pushEdit(); });
+      mute.addEventListener("change", () => { t.mute = mute.checked; pushEdit(); });
+      card.querySelector(".del").onclick = () => {
+        edit.audio.splice(i, 1);
+        pushEdit("traccia eliminata");
+      };
+      audioBox.appendChild(card);
+    });
+    if (!edit.audio.length) {
+      const p = document.createElement("div");
+      p.className = "hint";
+      p.textContent = "Nessuna traccia audio. Le voci si aggiungono con --voices in render.";
+      audioBox.appendChild(p);
+    }
+  }
+
+  function pct(f) {
+    return (clamp(f / Math.max(1, frames()), 0, 1) * 100).toFixed(3) + "%";
+  }
+
+  function renderTimeline() {
+    const total = frames();
+    const boxShots = $("trackShots");
+    const boxSubs = $("trackSubs");
+    const boxAudio = $("trackAudio");
+    boxShots.innerHTML = "";
+    boxSubs.innerHTML = "";
+    boxAudio.innerHTML = "";
+    edit.shots.forEach((s, i) => {
+      const block = document.createElement("div");
+      block.className = "block shot" + (i === selected ? " sel" : "");
+      block.dataset.i = String(i);
+      block.draggable = true;
+      const start = shotStart(i);
+      const len = shotLen(s);
+      block.style.left = pct(start);
+      block.style.width = Math.max(0.8, (len / total) * 100) + "%";
+      block.textContent = s.name + " · " + len + "f";
+      block.title = s.name + " (sorgente " + (s.source + 1) + ", " + s.in_frame + ".." + s.out_frame + ")";
+      block.onclick = () => {
+        selected = i;
+        stop();
+        show(start, true);
+        markSelected();
+      };
+      block.addEventListener("dragstart", (e) => {
+        e.dataTransfer.setData("text/plain", String(i));
+      });
+      block.addEventListener("dragover", (e) => e.preventDefault());
+      block.addEventListener("drop", (e) => {
+        e.preventDefault();
+        const from = Number(e.dataTransfer.getData("text/plain"));
+        if (!Number.isFinite(from) || from === i) return;
+        const [moved] = edit.shots.splice(from, 1);
+        edit.shots.splice(i, 0, moved);
+        selected = i;
+        pushEdit("inquadratura spostata");
+      });
+      boxShots.appendChild(block);
+    });
+    edit.subtitles.forEach((c) => {
+      const block = document.createElement("div");
+      block.className = "block sub";
+      block.style.left = pct((c.start_s || 0) * fps);
+      block.style.width = Math.max(0.8, (((c.end_s || 0) - (c.start_s || 0)) / Math.max(0.001, total / fps)) * 100) + "%";
+      block.textContent = c.text;
+      block.title = c.start_s.toFixed(2) + "s → " + c.end_s.toFixed(2) + "s";
+      boxSubs.appendChild(block);
+    });
+    edit.audio.forEach((t) => {
+      const block = document.createElement("div");
+      block.className = "block audio";
+      const start = Math.max(0, t.start_s || 0);
+      block.style.left = pct(start * fps);
+      block.style.width = pct(Math.max(1, total - start * fps));
+      block.style.left = pct(start * fps);
+      block.style.width = ((100 - Number(block.style.left.replace("%", ""))) || 1).toFixed(3) + "%";
+      block.style.opacity = t.mute ? "0.4" : "1";
+      block.textContent = (t.name || "audio") + " · " + (t.path || "nessun file");
+      block.title = t.path || "";
+      boxAudio.appendChild(block);
+    });
+    updatePlayhead();
+  }
+
+  function updatePlayhead() {
+    playhead.style.left = "calc(64px + (100% - 64px) * " + (current / Math.max(1, frames())) + ")";
+  }
+
+  function renderAll() {
+    filmLabel.textContent = edit.film || base.film || "";
+    renderShots();
+    renderSubs();
+    renderAudio();
+    renderTimeline();
+  }
+
+  // Transport.
+  still.addEventListener("load", () => stage.classList.remove("busy"));
+  still.addEventListener("error", () => {
+    stage.classList.remove("busy");
+    tc.classList.add("err");
+  });
+  function play() {
+    if (playing) return stop();
+    playing = true;
+    playBtn.innerHTML = "&#10074;&#10074;";
+    const started = performance.now();
+    const from = current;
+    timer = setInterval(() => {
+      const f = from + ((performance.now() - started) / 1000) * fps;
+      if (f >= frames() - 1) {
+        show(frames() - 1);
+        stop();
+      } else {
+        show(f);
+      }
+    }, Math.max(16, 1000 / fps));
+  }
+  function stop() {
+    playing = false;
+    clearInterval(timer);
+    playBtn.innerHTML = "&#9654;";
+  }
+  function step(d) {
+    stop();
+    show(current + d, true);
+  }
+  playBtn.onclick = play;
+  $("back").onclick = () => step(-fps);
+  $("fwd").onclick = () => step(fps);
+  $("first").onclick = () => { stop(); show(0, true); };
+  $("end").onclick = () => { stop(); show(frames() - 1, true); };
+  scrub.oninput = () => { stop(); show(Number(scrub.value)); };
+  addEventListener("keydown", (e) => {
+    if (e.target && ["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
+    const d = e.shiftKey ? fps : 1;
+    if (e.key === "ArrowLeft") { e.preventDefault(); step(-d); }
+    else if (e.key === "ArrowRight") { e.preventDefault(); step(d); }
+    else if (e.key === " ") { e.preventDefault(); play(); }
+  });
+
+  // Editing buttons.
+  $("splitBtn").onclick = splitShot;
+  $("duplicate").onclick = duplicateShot;
+  $("reset").onclick = () => {
+    const identity = {
+      version: 1,
+      film: base.film,
+      shots: base.shots.map((s, i) => ({ name: s.name, source: i, in_frame: 0, out_frame: s.length })),
+      subtitles: [],
+      audio: [],
+    };
+    edit = identity;
+    selected = 0;
+    current = 0;
+    pushEdit("montaggio ripristinato");
+  };
+  $("addSub").onclick = () => {
+    const start = seconds(current);
+    const totalS = frames() / fps;
+    edit.subtitles.push({
+      start_s: Math.round(start * 10) / 10,
+      end_s: Math.min(Math.round((start + 2) * 10) / 10, Math.max(start + 0.2, totalS)),
+      text: "Nuovo sottotitolo",
+    });
+    pushEdit("sottotitolo aggiunto");
+  };
+  $("addAudio").onclick = () => {
+    edit.audio.push({ name: "traccia " + (edit.audio.length + 1), path: "", start_s: 0, gain: 1, mute: false });
+    pushEdit("traccia aggiunta");
+  };
+
+  function escapeHtml(text) {
+    return String(text).replace(/[&<>"']/g, (c) => ({
+      "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+    })[c]);
+  }
+
+  // Load base film and the persisted edit.
+  Promise.all([
+    fetch("/shots.json").then((r) => r.json()),
+    fetch("/edit.json").then((r) => r.json()),
+  ])
+    .then(([shotsData, editData]) => {
+      base = shotsData;
+      fps = base.fps || 30;
+      sourceLengths = (base.shots || []).map((s) => s.length);
+      edit = editData && Array.isArray(editData.shots) && editData.shots.length
+        ? editData
+        : {
+            version: 1,
+            film: base.film,
+            shots: (base.shots || []).map((s, i) => ({ name: s.name, source: i, in_frame: 0, out_frame: s.length })),
+            subtitles: [],
+            audio: [],
+          };
+      if (!Array.isArray(edit.subtitles)) edit.subtitles = [];
+      if (!Array.isArray(edit.audio)) edit.audio = [];
+      filmLabel.textContent = edit.film || base.film || "";
+      setState("pronto", "ok");
+      renderAll();
+      show(0, true);
+    })
+    .catch((e) => {
+      filmLabel.textContent = "errore";
+      setState(String(e), "err");
+      tc.textContent = "errore";
+    });
+})();
+</script>
+</body>
+</html>

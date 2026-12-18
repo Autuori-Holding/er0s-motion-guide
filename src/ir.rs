@@ -244,7 +244,7 @@ pub fn template_from_ir(ir: &IrDoc) -> String {
             shot_entries += ",\n            ";
         }
         shot_entries += &format!(
-            "Shot {{ name: \"Shot {}\", length: SHOT_FRAMES[{}], stage }}",
+            "Shot::new(\"Shot {}\", SHOT_FRAMES[{}], stage)",
             s.index,
             s.index - 1
         );

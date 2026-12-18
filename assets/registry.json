@@ -6,9 +6,18 @@
    "path": "fixtures/triangle.gltf",
    "format": "gltf",
    "license": "CC0-1.0",
-   "sha256": "2ae55567de083dfeb44e6dcd96ffa9e8b5518090494b1330622adddbbde2b0cc",
+   "sha256": "9fac36b924cb1ec5ca81bb276cef65e5c1a4ceb3dbf954b1eb946fba28225b72",
    "version": "1",
    "provenance": "Generated in-repo as the GLB importer test fixture (one triangle, red material)."
+  },
+  {
+   "id": "test-rigged-bar-animated",
+   "path": "fixtures/rigged-bar-animated.glb",
+   "format": "glb",
+   "license": "CC0-1.0",
+   "sha256": "ae3288efe66109085faae4bf68c1f4a0a3ca2c41ad707afd0eff2cd82d07f213",
+   "version": "1",
+   "provenance": "Generated in-repo by tools/make_glb_fixture.py: the rigged bar with one quaternion animation (swing)."
   }
  ]
 }

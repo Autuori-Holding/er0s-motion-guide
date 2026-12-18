@@ -1,0 +1,62 @@
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 360
+PlayResY: 640
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+YCbCr Matrix: TV.709
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Title,Liberation Sans,22,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,1.2,0,1,0.3,0.7,5,0,0,0,1
+Style: Mid,Liberation Sans,17,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,1.4,0,1,0.2,0.5,5,0,0,0,1
+Style: Small,Liberation Sans,13,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,1.0,0,1,0.2,0.5,5,0,0,0,1
+Style: Word,Liberation Sans,12,&H00FFFFFF,&H00FFFFFF,&H00000000,&H78000000,0,0,0,0,100,100,3.0,0,1,0.2,0.4,5,0,0,0,1
+Style: Box,Liberation Sans,19,&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,0,0,0,0,100,100,1.0,0,3,5,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:01:16.86,Word,,0,0,0,,{\an5\pos(180,26)}SPACETIME
+
+Dialogue: 0,0:00:00.00,0:00:02.50,Title,,0,0,0,,{\an5\pos(180,104)}MASS BENDS SPACETIME
+Dialogue: 0,0:00:00.50,0:00:05.00,Small,,0,0,0,,{\an5\pos(214,334)\fsp1.6}SUN
+Dialogue: 0,0:00:03.50,0:00:06.00,Title,,0,0,0,,{\an5\pos(180,364)}THE SUN LIGHTS UP
+Dialogue: 0,0:00:07.00,0:00:10.50,Mid,,0,0,0,,{\an5\pos(180,104)}LEFTOVER GAS SPINS INTO A DISK
+
+Dialogue: 0,0:00:11.60,0:00:16.40,Small,,0,0,0,,{\an5\pos(97,378)}JUPITER
+Dialogue: 0,0:00:13.00,0:00:16.50,Title,,0,0,0,,{\an5\pos(180,481)}PLANETS GROW\NIN THE DISK
+Dialogue: 0,0:00:15.20,0:00:19.20,Small,,0,0,0,,{\an5\pos(90,412)}SATURN
+Dialogue: 0,0:00:16.80,0:00:21.00,Small,,0,0,0,,{\an5\pos(262,309)}URANUS
+Dialogue: 0,0:00:18.20,0:00:22.20,Small,,0,0,0,,{\an5\pos(196,172)}NEPTUNE
+Dialogue: 0,0:00:20.40,0:00:23.40,Small,,0,0,0,,{\an5\pos(253,274)}MARS
+Dialogue: 0,0:00:22.20,0:00:25.20,Small,,0,0,0,,{\an5\pos(127,317)}VENUS
+Dialogue: 0,0:00:23.60,0:00:26.50,Small,,0,0,0,,{\an5\pos(242,288)}EARTH
+
+Dialogue: 0,0:00:27.00,0:00:28.40,Small,,0,0,0,,{\an5\pos(220,300)}EARTH
+Dialogue: 0,0:00:27.30,0:00:28.40,Small,,0,0,0,,{\an5\pos(70,265)}PLANET THEIA
+Dialogue: 0,0:00:27.00,0:00:32.50,Title,,0,0,0,,{\an5\pos(180,104)}A COLLISION MAKES THE MOON
+Dialogue: 0,0:00:30.50,0:00:32.30,Small,,0,0,0,,{\an5\pos(80,318)}MOON
+
+Dialogue: 0,0:00:33.50,0:00:37.50,Title,,0,0,0,,{\an5\pos(180,104)}ALWAYS FALLING, ALWAYS MISSING
+Dialogue: 0,0:00:33.90,0:00:37.50,Mid,,0,0,0,,{\an5\pos(180,128)}NO FRICTION, IT NEVER STOPS
+Dialogue: 0,0:00:38.00,0:00:41.50,Small,,0,0,0,,{\an5\pos(212,338)\fsp1.6}SOLAR SYSTEM
+
+Dialogue: 0,0:00:42.00,0:00:45.00,Title,,0,0,0,,{\an5\pos(180,104)}MILKY WAY
+Dialogue: 0,0:00:44.50,0:00:47.50,Title,,0,0,0,,{\an5\pos(180,104)}OUTER STARS KEEP PACE
+Dialogue: 0,0:00:47.50,0:00:53.50,Title,,0,0,0,,{\an5\pos(180,104)}VISIBLE MASS ALONE: THEY'D LAG
+Dialogue: 0,0:00:47.00,0:00:57.50,Small,,0,0,0,,{\an5\pos(102,462)}OBSERVED
+Dialogue: 0,0:00:47.30,0:00:57.50,Small,,0,0,0,,{\an5\pos(150,486)}PREDICTED
+Dialogue: 0,0:00:52.00,0:00:57.50,Title,,0,0,0,,{\an5\pos(180,104)}DARK MATTER
+Dialogue: 0,0:00:52.30,0:00:57.50,Mid,,0,0,0,,{\an5\pos(180,128)\fsp0.8}THE UNSEEN 90% KEEPS THEM FAST
+
+Dialogue: 0,0:00:58.00,0:01:00.50,Mid,,0,0,0,,{\an5\pos(180,104)}GALACTIC CENTER
+Dialogue: 0,0:01:00.50,0:01:05.00,Title,,0,0,0,,{\an5\pos(180,104)}SAGITTARIUS A*
+Dialogue: 0,0:01:00.80,0:01:05.00,Mid,,0,0,0,,{\an5\pos(180,128)\fsp0.8}BLACK HOLE · 4 MILLION SUNS
+Dialogue: 0,0:01:05.00,0:01:07.80,Title,,0,0,0,,{\an5\pos(180,104)}A STAR, TORN APART
+Dialogue: 0,0:01:08.30,0:01:09.20,Small,,0,0,0,,{\an5\pos(180,358)\fsp1.8}BLACK HOLE
+
+Dialogue: 0,0:01:12.20,0:01:13.60,Title,,0,0,0,,{\an5\pos(180,104)}ANOTHER SUN BEGINS
+Dialogue: 0,0:01:09.00,0:01:12.40,Box,,0,0,0,,{\an5\pos(180,481)}A CLOUD COLLAPSES\NAGAIN
+Dialogue: 0,0:01:13.40,0:01:15.50,Small,,0,0,0,,{\an5\pos(180,366)\fsp1.4}NEW SUN
+Dialogue: 0,0:01:15.60,0:01:16.80,Title,,0,0,0,,{\an5\pos(180,104)}MASS BENDS SPACETIME
+Dialogue: 0,0:01:15.60,0:01:16.86,Small,,0,0,0,,{\an5\pos(214,334)\fsp1.6}SUN
