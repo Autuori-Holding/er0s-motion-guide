@@ -38,6 +38,7 @@ Comandi eseguiti nel worktree `lavoro/valutazione-fix` con build e test sotto `s
 - BoneDry non e' incluso nel pacchetto: senza `bonedry` accanto al binario o nel PATH serve `npx -y bonedry-3d` con Node e rete.
 - Lo studio di montaggio lavora sui film gia' compilati nel binario; non apre ancora progetti esterni arbitrari e non ha annulla/ripristina per singola modifica.
 - La nebbia (`--fog`) e' ora uno scattering volumetrico reale con raymarch di 24 passi su height fog e fase Henyey-Greenstein in CPU e GPU; i raggi di luce resto screen-space e mancano volumi mesh, fumo, fuoco e ombre volumetriche.
+- Depth of field (`--dof <metri>`) e' un gather bokeh 16 tap coerente CPU/GPU; mancano motion blur, texture/UV, trasparenze e ombre avanzate.
 - I materiali PBR leggono solo i fattori di glTF/GLB (base color, metallic, roughness, emissive): mancano texture UV, mappe normal/AO, mipmap e materiali trasparenti.
 - Il pacchetto va lanciato dalla cartella che contiene `assets/`, perche' i percorsi degli asset sono relativi alla cartella di lavoro.
 - L'editor salva solo in `~/.cache/er0s-editor/<film>/edit.json`; chi vuole conservare il montaggio deve copiare quel file.

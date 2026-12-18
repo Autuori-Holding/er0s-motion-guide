@@ -110,6 +110,8 @@ pub(crate) fn run() -> Result<(), String> {
     let mut bloom_threshold: f64 = 0.68;
     let mut bloom_radius: f64 = 2.5;
     let mut fog: f64 = 0.0;
+    let mut dof_focus: Option<f64> = None;
+    let mut dof_strength: f64 = 0.6;
     let mut godrays: Option<f64> = None;
     let mut flat = false;
     let mut subtitles: Option<String> = None;
@@ -184,6 +186,22 @@ pub(crate) fn run() -> Result<(), String> {
                 if !(0.0..=1.0).contains(&fog) {
                     return Err("--fog must be from 0 to 1".into());
                 }
+            }
+            "--dof" => {
+                let v: f64 = val("--dof")?.parse().map_err(|_| "Bad --dof")?;
+                if !(0.05..=200.0).contains(&v) || !v.is_finite() {
+                    return Err("--dof must be from 0.05 to 200 metres".into());
+                }
+                dof_focus = Some(v);
+            }
+            "--dof-strength" => {
+                let v: f64 = val("--dof-strength")?
+                    .parse()
+                    .map_err(|_| "Bad --dof-strength")?;
+                if !(0.0..=1.0).contains(&v) || !v.is_finite() {
+                    return Err("--dof-strength must be from 0 to 1".into());
+                }
+                dof_strength = v;
             }
             "--godrays" => {
                 let g: f64 = val("--godrays")?.parse().map_err(|_| "Bad --godrays")?;
@@ -1044,6 +1062,12 @@ pub(crate) fn run() -> Result<(), String> {
             2.0,
             shafts,
             film_grade,
+            dof_focus.unwrap_or(0.0),
+            if dof_focus.is_some() {
+                dof_strength
+            } else {
+                0.0
+            },
         );
     }
     #[cfg(not(feature = "gpu"))]
@@ -1341,6 +1365,11 @@ pub(crate) fn run() -> Result<(), String> {
                                         crate::math::v(0.020, 0.032, 0.060),
                                         0.25,
                                     );
+                                }
+                                if layer == 0 {
+                                    if let Some(focus) = dof_focus {
+                                        r.depth_of_field(focus, dof_strength);
+                                    }
                                 }
                                 if let Some((curve, near, far)) = depth_remap_ref {
                                     cozy::remap_depth_frame(
