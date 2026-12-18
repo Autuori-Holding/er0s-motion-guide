@@ -223,7 +223,7 @@ pub(crate) fn mcp_tools() -> serde_json::Value {
             "preset": {"type": "string"}, "aspect": {"type": "string"}, "depth_curve": {"type": "string"},
             "depth_range": {"type": "string"}, "pack": {"type": "boolean"}, "out": {"type": "string"},
             "vram_gb": {"type": "number"}, "start": {"type": "integer"}, "frames": {"type": "integer"},
-            "commercial": {"type": "boolean"},
+            "commercial": {"type": "boolean"}, "shorts_qa": {"type": "boolean"},
         }, "required": ["film"]}, "annotations": render_ann},
         {"name": "reproduce", "description": "End-to-end eyes loop: analyze an example video, generate a template, render it, diff against the source, and iterate (max rounds, early stop). Returns the JSON loop report.", "inputSchema": {"type": "object", "properties": {"video": {"type": "string"}, "name": {"type": "string"}, "threshold": {"type": "number"}, "rounds": {"type": "integer"}}, "required": ["video"]}, "annotations": render_ann},
         {"name": "from_ir", "description": "Regenerate a film template from an IR JSON file written by ingest (optionally under a new name).", "inputSchema": {"type": "object", "properties": {"ir": {"type": "string"}, "name": {"type": "string"}}, "required": ["ir"]}, "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false}},
@@ -486,6 +486,9 @@ pub(crate) fn mcp_call(
             }
             if args.get("commercial").and_then(|v| v.as_bool()) == Some(true) {
                 argv.push("--commercial".to_string());
+            }
+            if args.get("shorts_qa").and_then(|v| v.as_bool()) == Some(true) {
+                argv.push("--shorts-qa".to_string());
             }
             spawn_self_text(&argv)
         }
