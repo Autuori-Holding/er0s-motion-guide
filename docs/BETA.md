@@ -40,5 +40,6 @@ Comandi eseguiti nel worktree `lavoro/valutazione-fix` con build e test sotto `s
 - La nebbia (`--fog`) e' ora uno scattering volumetrico reale con raymarch di 24 passi su height fog e fase Henyey-Greenstein in CPU e GPU; i raggi di luce resto screen-space e mancano volumi mesh, fumo, fuoco e ombre volumetriche.
 - Depth of field (`--dof <metri>`) e' un gather bokeh 16 tap coerente CPU/GPU; mancano motion blur, texture/UV, trasparenze e ombre avanzate.
 - I materiali PBR leggono solo i fattori di glTF/GLB (base color, metallic, roughness, emissive): mancano texture UV, mappe normal/AO, mipmap e materiali trasparenti.
+- Il Character Engine ha IK a due ossa per braccio destro su `reach`/`drink` verso `ActionRef.target`; mancano retargeting, root motion, foot locking, motion matching, blendshape/visemi e fisica di abiti/capelli.
 - Il pacchetto va lanciato dalla cartella che contiene `assets/`, perche' i percorsi degli asset sono relativi alla cartella di lavoro.
 - I film compilati salvano in `~/.cache/er0s-editor/<film>/`; i Project IR esterni salvano accanto al progetto in `.er0s-edits/<stem>/` con `versions/NNNN.json`.
