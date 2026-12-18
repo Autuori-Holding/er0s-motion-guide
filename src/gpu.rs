@@ -634,7 +634,7 @@ impl Gpu {
         });
         let u_post = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
-            size: 48,
+            size: 64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -1000,7 +1000,7 @@ impl Gpu {
         Ok(())
     }
 
-    /// Configure the internal post pass. Zero disables both effects.
+    /// Configure the internal post pass. Zero disables bloom, fog and DoF.
     #[allow(clippy::too_many_arguments)]
     pub fn set_post(
         &mut self,
@@ -1012,8 +1012,10 @@ impl Gpu {
         fog_power: f64,
         shafts: f64,
         film_grade: f64,
+        dof_focus: f64,
+        dof_strength: f64,
     ) {
-        let mut data = Vec::with_capacity(48);
+        let mut data = Vec::with_capacity(64);
         for x in [threshold, bloom, radius, fog] {
             data.extend_from_slice(&(x as f32).to_ne_bytes());
         }
@@ -1023,6 +1025,15 @@ impl Gpu {
         }
         // p2: fog colour (r, g, b), falloff scale.
         for x in [fog_color[0], fog_color[1], fog_color[2], fog_power] {
+            data.extend_from_slice(&(x as f32).to_ne_bytes());
+        }
+        // p3: DoF focus distance (m), strength, enabled flag.
+        let dof_on = if dof_focus > 0.0 && dof_strength > 0.0 {
+            1.0
+        } else {
+            0.0
+        };
+        for x in [dof_focus, dof_strength, dof_on, 0.0] {
             data.extend_from_slice(&(x as f32).to_ne_bytes());
         }
         self.queue.write_buffer(&self.u_post, 0, &data);

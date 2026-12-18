@@ -3,10 +3,12 @@
 // p0: x = threshold, y = intensity, z = radius, w = fog strength.
 // p1: x = light-shaft strength, yz = sun screen position, w = grade strength.
 // p2: rgb = ambient fog colour, w = height falloff scale.
+// p3: x = DoF focus metres, y = DoF strength, z = enabled flag.
 struct PostParams {
     p0: vec4<f32>,
     p1: vec4<f32>,
     p2: vec4<f32>,
+    p3: vec4<f32>,
 };
 @group(0) @binding(2) var<uniform> params: PostParams;
 @group(0) @binding(3) var depth_tex: texture_depth_2d;
@@ -141,6 +143,34 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
             trans = trans * exp(-step);
         }
         base = base * trans + scat;
+    }
+
+    // Depth of field: 16-tap golden-angle bokeh disc whose radius depends on
+    // distance from the focus plane (the same CoC curve as the CPU rasteriser).
+    if (params.p3.z > 0.5) {
+        let d = textureLoad(depth_tex, vec2<i32>(pos.xy), 0);
+        let z = select(
+            cam.forward_far.w * 4.0,
+            cam.eye_near.w / max(d, 1.0e-6),
+            d > 0.00001,
+        );
+        let ratio = clamp(abs(1.0 - params.p3.x / max(z, 0.05)), 0.0, 1.5);
+        let radius = clamp(params.p3.y * ratio, 0.0, 1.0) * min(dim.x, dim.y) * 0.018;
+        if (radius > 0.5) {
+            var acc = vec3<f32>(0.0);
+            for (var i = 0; i < 16; i = i + 1) {
+                let t = (f32(i) + 0.5) / 16.0;
+                let r = radius * sqrt(t);
+                let ang = f32(i) * 2.399963229728653;
+                let suv = clamp(
+                    uv + vec2<f32>(cos(ang), sin(ang)) * r / dim,
+                    vec2<f32>(0.0),
+                    vec2<f32>(1.0),
+                );
+                acc = acc + textureSampleLevel(src, samp, suv, 0.0).rgb;
+            }
+            base = acc / 16.0;
+        }
     }
 
     // Cinematic finish: gentle filmic shoulder, teal/orange split tone and a
