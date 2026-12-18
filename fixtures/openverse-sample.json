@@ -1,0 +1,50 @@
+{
+  "result_count": 3,
+  "page_count": 1,
+  "page_size": 20,
+  "page": 1,
+  "results": [
+    {
+      "id": "00000000-0000-4000-8000-000000000001",
+      "title": "Empty cafe table",
+      "creator": "Example Photographer",
+      "license": "cc0",
+      "license_version": "1.0",
+      "license_url": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "foreign_landing_url": "https://example.org/photos/cafe-table",
+      "url": "https://example.org/media/cafe-table.jpg",
+      "width": 1600,
+      "height": 1067,
+      "source": "flickr",
+      "provider": "flickr"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000002",
+      "title": "Espresso machine",
+      "creator": "Example Audio",
+      "license": "by",
+      "license_version": "4.0",
+      "license_url": "https://creativecommons.org/licenses/by/4.0/",
+      "foreign_landing_url": "https://example.org/audio/espresso",
+      "url": "https://example.org/media/espresso.wav",
+      "duration": 12000,
+      "attribution": "Espresso machine by Example Audio (CC BY 4.0)",
+      "source": "jamendo",
+      "provider": "jamendo"
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "title": "Night market",
+      "creator": "Example NC",
+      "license": "by-nc",
+      "license_version": "4.0",
+      "license_url": "https://creativecommons.org/licenses/by-nc/4.0/",
+      "foreign_landing_url": "https://example.org/photos/night-market",
+      "url": "https://example.org/media/night-market.jpg",
+      "width": 1200,
+      "height": 800,
+      "source": "flickr",
+      "provider": "flickr"
+    }
+  ]
+}

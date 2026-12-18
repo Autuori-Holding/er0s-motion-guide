@@ -100,6 +100,7 @@ pub(crate) fn run() -> Result<(), String> {
     let mut gltf_path: Option<String> = None;
     let mut project_out: Option<String> = None;
     let mut voices_flag = false;
+    let mut commercial = false;
     let mut bloom: f64 = 0.0;
     let mut bloom_threshold: f64 = 0.68;
     let mut bloom_radius: f64 = 2.5;
@@ -259,6 +260,7 @@ pub(crate) fn run() -> Result<(), String> {
             "--gltf" => gltf_path = Some(val("--gltf")?),
             "--project-out" => project_out = Some(val("--project-out")?),
             "--voices" => voices_flag = true,
+            "--commercial" => commercial = true,
             "--assets" => assets = true,
             "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
             "--nv-cq" => eo.nv_cq = val("--nv-cq")?,
@@ -500,6 +502,10 @@ pub(crate) fn run() -> Result<(), String> {
     };
     if gltf_path.is_some() && project_path.is_none() {
         return Err("--gltf must be combined with --project".into());
+    }
+    if commercial {
+        provenance::check_commercial_export(project_doc.as_ref(), gltf_path.as_deref())
+            .map_err(|e| format!("--commercial: {e}"))?;
     }
     if let Some(p) = &project_out {
         let doc = project_doc
