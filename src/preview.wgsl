@@ -13,7 +13,7 @@ struct U {
 
 @group(0) @binding(0) var<uniform> u: U;
 @group(0) @binding(1) var<storage, read> tris: array<vec4<f32>>;   // 3 per triangle: a, b, c
-@group(0) @binding(2) var<storage, read> tri_meta: array<vec2<u32>>;   // paint, group
+@group(0) @binding(2) var<storage, read> tri_meta: array<vec4<u32>>;   // paint, group, material, reserved
 
 struct VOut {
     @builtin(position) pos: vec4<f32>,
@@ -21,6 +21,8 @@ struct VOut {
     @location(1) @interpolate(flat) grp: u32,
     @location(2) @interpolate(linear) weights: vec3<f32>,
     @location(3) @interpolate(flat) normal: vec3<f32>,
+    @location(4) @interpolate(linear) world: vec3<f32>,
+    @location(5) @interpolate(flat) mat: u32,
 };
 
 fn paint(k: u32) -> vec3<f32> {
@@ -43,6 +45,43 @@ fn too_near(p: vec3<f32>) -> bool {
     return dot(cast_shadow(p) - u.origin.xyz, u.forward.xyz) < u.forward.w;
 }
 
+// Cook-Torrance metallic/roughness shading shared with the CPU rasteriser.
+// `paint_rgb` is 0..255; returns 0..255. Bit 31 of `mat` enables this path.
+fn pbr_shade(base: vec3<f32>, n: vec3<f32>, world: vec3<f32>, mat: u32, shadow: f32) -> vec3<f32> {
+    let albedo = base / 255.0;
+    let rough = clamp(f32(mat & 255u) / 255.0, 0.045, 1.0);
+    let metal = clamp(f32((mat >> 8u) & 255u) / 255.0, 0.0, 1.0);
+    let emis = clamp(f32((mat >> 16u) & 255u) / 255.0, 0.0, 1.0);
+    let l = normalize(u.light.xyz);
+    let view = normalize(u.origin.xyz - world);
+    let light = vec3<f32>(1.72, 1.64, 1.50);
+    let ndl = max(dot(n, l), 0.0);
+    let ndv = max(dot(n, view), 1.0e-4);
+    let h = normalize(l + view);
+    let ndh = max(dot(n, h), 0.0);
+    let vdh = max(dot(view, h), 0.0);
+    let f0 = mix(vec3<f32>(0.04), albedo, metal);
+    let fres = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdh, 5.0);
+    let a = rough * rough;
+    let a2 = a * a;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / max(3.14159265 * denom * denom, 1.0e-7);
+    let k = (rough + 1.0) * (rough + 1.0) / 8.0;
+    let g1l = ndl / max(ndl * (1.0 - k) + k, 1.0e-6);
+    let g1v = ndv / max(ndv * (1.0 - k) + k, 1.0e-6);
+    let spec = fres * (d * g1l * g1v / max(4.0 * ndl * ndv, 1.0e-5) * ndl);
+    let diffuse = albedo * (1.0 - metal) * (ndl / 3.14159265);
+    let direct = (diffuse + spec) * light * shadow;
+    let env = mix(u.horizon.rgb, u.zenith.rgb, clamp(0.5 + 0.5 * n.y, 0.0, 1.0)) / 255.0;
+    let amb_diff = albedo * (1.0 - metal) * env * 0.44;
+    let r = n * (2.0 * ndv) - view;
+    let refl = mix(u.horizon.rgb, u.zenith.rgb, clamp(0.5 + 0.5 * r.y, 0.0, 1.0)) / 255.0;
+    let fres_amb = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - ndv, 5.0);
+    let amb_spec = fres_amb * refl * (0.58 * (1.0 - rough * 0.45));
+    let glow = albedo * (emis * 1.55);
+    return (direct + amb_diff + amb_spec + glow) * 255.0;
+}
+
 @vertex
 fn vs_draw(@builtin(vertex_index) vi_all: u32) -> VOut {
     // One non-instanced draw of 3 * N vertices: triangle = vi_all / 3, corner = vi_all % 3.
@@ -58,10 +97,13 @@ fn vs_draw(@builtin(vertex_index) vi_all: u32) -> VOut {
     if vi == 1u { p = b; o.weights = vec3<f32>(0.0, 1.0, 0.0); }
     if vi == 2u { p = c; o.weights = vec3<f32>(0.0, 0.0, 1.0); }
     o.grp = m.y;
+    o.mat = m.z;
+    o.world = p;
     var n = cross(b - a, c - a);
     n = n / max(length(n), 1.0e-10);
     if dot(n, a - u.origin.xyz) > 0.0 { n = -n; }
     o.normal = n;
+    o.rgb = paint(m.x);
     if u.settings.y != 0u {
         o.grp = 0u;
         o.rgb = vec3<f32>(74.0, 73.0, 76.0);
@@ -77,10 +119,6 @@ fn vs_draw(@builtin(vertex_index) vi_all: u32) -> VOut {
         // Emissive overlay writes a near depth, so post fog treats it as in front.
         if m.y == 14u {
             o.pos.z = o.pos.w * 0.9999;
-        }
-        o.rgb = paint(m.x);
-        if m.x < 0x1000000u {
-            o.rgb = o.rgb * (0.52 + 0.14 * n.y + 0.47 * max(0.0, dot(n, u.light.xyz))) + vec3<f32>(3.0, 5.0, 8.0);
         }
     }
     return o;
@@ -143,5 +181,15 @@ fn fs_surface(v: VOut) -> @location(0) vec4<f32> {
     }
     if layer == 3u { return vec4<f32>(matte(v.grp), 1.0); }
     if layer == 4u { return vec4<f32>(v.normal * 0.5 + 0.5, 1.0); }
-    return vec4<f32>(floor(mix(v.rgb, u.horizon.rgb, haze)) / 255.0, 1.0);
+    if u.settings.y != 0u {
+        return vec4<f32>(floor(mix(v.rgb, u.horizon.rgb, haze)) / 255.0, 1.0);
+    }
+    var col = v.rgb;
+    if (v.mat & 0x80000000u) != 0u {
+        col = pbr_shade(v.rgb, v.normal, v.world, v.mat, 1.0);
+    } else {
+        let ndl = max(0.0, dot(v.normal, u.light.xyz));
+        col = v.rgb * (0.52 + 0.14 * v.normal.y + 0.47 * ndl) + vec3<f32>(3.0, 5.0, 8.0);
+    }
+    return vec4<f32>(floor(mix(col, u.horizon.rgb, haze)) / 255.0, 1.0);
 }

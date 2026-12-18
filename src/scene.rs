@@ -15,6 +15,34 @@ pub const BACKDROP: u32 = 11;
 /// Emissive faces drawn last with depth test off (sun core, halo).
 pub const OVERLAY: u32 = 14;
 
+/// Packed material sentinel for the stylised flat look used by built-in films.
+pub const MAT_LEGACY: u32 = 0;
+const MAT_PBR: u32 = 0x8000_0000;
+const MAT_UNIT: f32 = 255.0;
+
+/// Pack a glTF-style metallic/roughness material into a `u32` carried by every
+/// face. Bit 31 marks the PBR path, so `MAT_LEGACY` keeps old films identical.
+pub fn pack_material(roughness: f32, metallic: f32, emissive: f32) -> u32 {
+    let byte = |x: f32| ((x.clamp(0.0, 1.0)) * MAT_UNIT).round() as u32 & 255;
+    MAT_PBR | byte(roughness) | (byte(metallic) << 8) | (byte(emissive) << 16)
+}
+
+pub fn is_pbr(mat: u32) -> bool {
+    mat & MAT_PBR != 0
+}
+
+pub fn material_roughness(mat: u32) -> f64 {
+    (mat & 255) as f64 / MAT_UNIT as f64
+}
+
+pub fn material_metallic(mat: u32) -> f64 {
+    ((mat >> 8) & 255) as f64 / MAT_UNIT as f64
+}
+
+pub fn material_emissive(mat: u32) -> f64 {
+    ((mat >> 16) & 255) as f64 / MAT_UNIT as f64
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Face {
     pub a: V,
@@ -22,6 +50,8 @@ pub struct Face {
     pub c: V,
     pub col: u32,
     pub group: u32,
+    /// `MAT_LEGACY` or a `pack_material` value.
+    pub mat: u32,
 }
 
 /// Metres, Y up, right-handed.
@@ -68,12 +98,16 @@ impl Scene {
         self.roll = r;
     }
     pub fn tri(&mut self, a: V, b: V, c: V, col: u32) {
+        self.tri_mat(a, b, c, col, MAT_LEGACY);
+    }
+    pub fn tri_mat(&mut self, a: V, b: V, c: V, col: u32, mat: u32) {
         self.triangles.push(Face {
             a,
             b,
             c,
             col,
             group: self.group,
+            mat,
         });
     }
     pub fn quad(&mut self, a: V, b: V, c: V, d: V, k: u32) {

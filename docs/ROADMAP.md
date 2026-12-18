@@ -15,6 +15,12 @@
 - **Distribuzione per chi non usa Rust.** `.github/workflows/release.yml` con permesso di scrittura solo sul job release, pacchetto con binario, Sculta, `assets/` e documenti, `install.sh` con verifica SHA-256, `docs/INSTALL.md`. Prova locale: pacchetto, smoke test `props-demo` 480x270 6 fotogrammi, render diretto 12 fotogrammi, installazione da archivio locale e `cafe-sketch` 6 fotogrammi.
 - **Rapporto beta onesto.** `docs/BETA.md` elenca i sei problemi, le prove misurate, i cancelli eseguiti, i limiti noti e i punti aperti: utenti esterni non ancora verificati, approvazione beta non concessa.
 
+## Fatto il 18 dicembre 2026, terza consegna
+
+- **Materiali PBR da glTF/GLB.** `src/scene.rs` impacchetta roughness, metallic ed emissive in `Face::mat`; `src/render.rs` e `src/preview.wgsl`/`src/shadowmap.wgsl` usano Cook-Torrance GGX con ambiente emisferico e riflessione per i metalli; `src/glb.rs` e `src/gltf.rs` leggono `pbrMetallicRoughness`, `emissiveFactor` e `KHR_materials_emissive_strength`; i nodi GLB senza skin ora vengono disegnati. I film esistenti restano sul percorso legacy finche' non dichiarano un materiale PBR.
+- **Nebbia volumetrica con scattering reale.** `--fog` esegue un raymarch di 24 passi verso la depth buffer con densita' esponenziale per altezza, fase Henyey-Greenstein verso il sole ed estinzione esponenziale, uguale su CPU (`Raster::volumetric_fog`) e GPU (`src/post.wgsl` con uniform camera dedicata); la depth attachment GPU ora usa `StoreOp::Store` cosi' il post pass la legge davvero.
+- **Prove.** Test CPU 158 e default 162 verdi; fmt e clippy `-D warnings` puliti in entrambe le modalita'; render CPU e GPU di `cafe-sketch --fog 0.5` (320x180) e di `examples/cafe.json --gltf fixtures/triangle.gltf --fog 0.5` (270x480, 1 frame), fotogrammi guardati a vista. Restano aperti texture UV/baseColor/normal/AO, trasparenze, motion blur, DoF e volumi mesh.
+
 ## Pianificato
 
 - Prova con utenti esterni non Rust e correzione degli attriti raccolti.

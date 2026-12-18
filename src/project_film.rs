@@ -639,7 +639,7 @@ fn resolve_asset(id: &str) -> Option<String> {
 /// Static `.gltf` character asset: the mesh is normalised to a 1.6 m figure
 /// standing on the floor and placed with the character's root transform.
 fn draw_static_gltf(s: &mut Scene, frame: Frame, path: &str, col: u32) -> bool {
-    let Ok(tris) = crate::gltf::load_gltf(path) else {
+    let Ok((tris, mats)) = crate::gltf::load_gltf_pbr(path) else {
         return false;
     };
     if tris.is_empty() {
@@ -661,7 +661,7 @@ fn draw_static_gltf(s: &mut Scene, frame: Frame, path: &str, col: u32) -> bool {
     let cx = (min.x + max.x) * 0.5;
     let cz = (min.z + max.z) * 0.5;
     s.group = LEAD;
-    for tri in tris.iter() {
+    for (i, tri) in tris.iter().enumerate() {
         let map = |p: V| {
             frame.apply(v(
                 (p.x - cx) * scale,
@@ -669,12 +669,18 @@ fn draw_static_gltf(s: &mut Scene, frame: Frame, path: &str, col: u32) -> bool {
                 (p.z - cz) * scale,
             ))
         };
+        let mat = mats
+            .get(i)
+            .map(|m| m.1)
+            .filter(|m| *m != MAT_LEGACY)
+            .unwrap_or(MAT_LEGACY);
         s.triangles.push(Face {
             a: map(tri[0]),
             b: map(tri[1]),
             c: map(tri[2]),
             col,
             group: LEAD,
+            mat,
         });
     }
     true
@@ -830,7 +836,7 @@ struct ActorPoint {
 
 /// Import a mesh as a static set piece, normalised to two metres on the floor.
 fn load_set_faces(path: &str) -> Result<Vec<Face>, String> {
-    let tris = crate::gltf::load_gltf(path)?;
+    let (tris, mats) = crate::gltf::load_gltf_pbr(path)?;
     if tris.is_empty() {
         return Err(format!("glTF '{path}' contains no triangles"));
     }
@@ -851,7 +857,8 @@ fn load_set_faces(path: &str) -> Result<Vec<Face>, String> {
     let cz = (min.z + max.z) * 0.5;
     let faces = tris
         .iter()
-        .map(|tri: &[V; 3]| {
+        .enumerate()
+        .map(|(i, tri): (usize, &[V; 3])| {
             let map = |p: V| {
                 v(
                     (p.x - cx) * scale,
@@ -859,12 +866,18 @@ fn load_set_faces(path: &str) -> Result<Vec<Face>, String> {
                     (p.z - cz) * scale,
                 )
             };
+            let mat = mats
+                .get(i)
+                .map(|m| m.1)
+                .filter(|m| *m != MAT_LEGACY)
+                .unwrap_or(MAT_LEGACY);
             Face {
                 a: map(tri[0]),
                 b: map(tri[1]),
                 c: map(tri[2]),
                 col: 0x9aa0a6,
                 group: SET,
+                mat,
             }
         })
         .collect::<Vec<_>>();
@@ -1009,6 +1022,23 @@ mod tests {
             s.triangles
                 .iter()
                 .any(|f| f.group == LEAD && f.col == 0xb9bec4)
+        );
+    }
+
+    #[test]
+    fn imported_gltf_keeps_pbr_material_factors() {
+        let _guard = serial();
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.characters[0].asset = Some("fixtures/triangle.gltf".to_string());
+        doc.characters[0].preset = "gltf".to_string();
+        let film = film_for(&doc).unwrap();
+        let mut s = Scene::new(false);
+        stage(&mut s, &mut film.beat(60).unwrap());
+        assert!(
+            s.triangles
+                .iter()
+                .any(|f| f.group == LEAD && crate::scene::is_pbr(f.mat)),
+            "glTF material factors must reach the face"
         );
     }
 

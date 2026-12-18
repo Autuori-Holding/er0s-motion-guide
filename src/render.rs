@@ -277,6 +277,70 @@ pub struct Raster {
     pub rgb: Vec<u8>,
 }
 
+/// Cook-Torrance metallic/roughness lighting for a flat face. `base` is 0..255
+/// like `Scene` colours; `eye`, `p` and `sun` are world space. Used by the CPU
+/// rasteriser and mirrored by `pbr_shade` in `preview.wgsl`/`shadowmap.wgsl`.
+#[allow(clippy::too_many_arguments)]
+pub fn pbr_shade(base: V, normal: V, eye: V, p: V, sun: V, horizon: V, sky: V, mat: u32) -> V {
+    let n = normal.unit();
+    let l = sun.unit();
+    let view = (eye - p).unit();
+    let light = v(1.72, 1.64, 1.50);
+    let roughness = crate::scene::material_roughness(mat).clamp(0.045, 1.0);
+    let metallic = crate::scene::material_metallic(mat).clamp(0.0, 1.0);
+    let emissive = crate::scene::material_emissive(mat).clamp(0.0, 1.0);
+    let albedo = v(base.x / 255.0, base.y / 255.0, base.z / 255.0);
+    let ndl = n.dot(l).max(0.0);
+    let ndv = n.dot(view).max(1e-4);
+    let h = (l + view).unit();
+    let ndh = n.dot(h).max(0.0);
+    let vdh = view.dot(h).max(0.0);
+    let f0 = v(0.04, 0.04, 0.04).lerp(albedo, metallic);
+    let fres = |c: V| c + (v(1.0, 1.0, 1.0) - c) * (1.0 - vdh).clamp(0.0, 1.0).powi(5);
+    let f = fres(f0);
+    let a = roughness * roughness;
+    let a2 = a * a;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / (PI * (denom * denom).max(1e-7));
+    let k = (roughness + 1.0) * (roughness + 1.0) / 8.0;
+    let g1 = |x: f64| x / (x * (1.0 - k) + k).max(1e-6);
+    let g = g1(ndl) * g1(ndv);
+    let spec = f * (d * g / (4.0 * ndl * ndv).max(1e-5) * ndl);
+    let diffuse = albedo * (1.0 - metallic) * (ndl / PI);
+    let direct = (diffuse + spec).times(light);
+    // Hemisphere ambient plus a cheap environment reflection for metals.
+    let env = vmix(horizon, sky, sat(0.5 + 0.5 * n.y)) * (1.0 / 255.0);
+    let amb_diff = albedo.times(env) * ((1.0 - metallic) * 0.44);
+    let r = n * (2.0 * ndv) - view;
+    let refl = vmix(horizon, sky, sat(0.5 + 0.5 * r.y)) * (1.0 / 255.0);
+    let fres_amb = fres(f0);
+    let amb_spec = fres_amb.times(refl) * (0.58 * (1.0 - roughness * 0.45));
+    let glow = albedo * (emissive * 1.55);
+    (direct + amb_diff + amb_spec + glow) * 255.0
+}
+
+/// One step of the volumetric single-scattering integral used by the GPU post
+/// pass and the CPU rasteriser: extinction `sigma` over `dt`, scattering toward
+/// the viewer with a Henyey-Greenstein phase (g = 0.55).
+pub fn scatter_step(
+    sigma: f64,
+    dt: f64,
+    cos_theta: f64,
+    sun: V,
+    ambient: V,
+    transmittance: &mut f64,
+    scattered: &mut V,
+) {
+    let g = 0.55;
+    let denom = (1.0 + g * g - 2.0 * g * cos_theta.clamp(-1.0, 1.0)).powf(1.5);
+    let phase = (1.0 - g * g) / (4.0 * PI * denom.max(1e-4));
+    let sigma = sigma.max(0.0);
+    let step = sigma * dt;
+    *scattered = *scattered + sun * phase * (*transmittance * step);
+    *scattered = *scattered + ambient * (*transmittance * step * 0.32);
+    *transmittance *= (-step).exp();
+}
+
 impl Raster {
     pub fn new() -> Self {
         let cam = Cam {
@@ -504,7 +568,22 @@ impl Raster {
                 let mut n = (b - a).cross(c - a);
                 let sgn = if n.dot(a - cam.eye) > 0.0 { -1.0 } else { 1.0 };
                 n = n * (sgn / n.dot(n).sqrt().max(1e-10));
-                col = col * (0.52 + 0.14 * n.y + 0.47 * n.dot(cam.sun).max(0.0)) + v(3.0, 5.0, 8.0);
+                if crate::scene::is_pbr(t.mat) {
+                    let center = (a + b + c) * (1.0 / 3.0);
+                    col = pbr_shade(
+                        col,
+                        n,
+                        cam.eye,
+                        center,
+                        cam.sun,
+                        cam.horizon,
+                        cam.sky,
+                        t.mat,
+                    );
+                } else {
+                    col = col * (0.52 + 0.14 * n.y + 0.47 * n.dot(cam.sun).max(0.0))
+                        + v(3.0, 5.0, 8.0);
+                }
             }
             color = col;
             a = self.camera(a);
@@ -556,6 +635,63 @@ impl Raster {
         }
         for f in faces {
             self.draw(f, false);
+        }
+    }
+
+    /// World-space volumetric height fog with single scattering toward the sun.
+    /// Mirrors the 24-step raymarch in `post.wgsl`; only the shaded pass is fogged.
+    pub fn volumetric_fog(&mut self, density: f64, fog_color: V, falloff: f64) {
+        let cam = self.cam;
+        if density <= 0.001 || cam.layer != 0 || self.w == 0 || self.h == 0 {
+            return;
+        }
+        let sigma_scale = density * 0.085;
+        let falloff = falloff.max(0.05);
+        let ambient = vmix(cam.horizon, cam.sky, 0.35) * (0.55 / 255.0) + fog_color * 0.32;
+        let steps = 24;
+        for y in 0..self.h {
+            for x in 0..self.w {
+                let i = y * self.w + x;
+                let inv = self.inv_depth[i] as f64;
+                let sx = (x as f64 + 0.5 - self.w as f64 * 0.5) / cam.focal;
+                let sy = (self.h as f64 * 0.5 - (y as f64 + 0.5)) / cam.focal;
+                let ray = (cam.forward + cam.right * sx + cam.up * sy).unit();
+                let max_t = if inv > 1e-9 {
+                    (1.0 / inv).min(90.0)
+                } else {
+                    (cam.far_fog * 2.0).min(90.0)
+                };
+                let dt = max_t / steps as f64;
+                let mut transmittance = 1.0;
+                let mut scattered = O;
+                let cos_theta = ray.dot(cam.sun);
+                for s in 0..steps {
+                    let t = (s as f64 + 0.5) * dt;
+                    let p = cam.eye + ray * t;
+                    let height = if p.y > 0.0 {
+                        (-p.y * falloff).exp()
+                    } else {
+                        1.0
+                    };
+                    let sigma = sigma_scale * height;
+                    scatter_step(
+                        sigma,
+                        dt,
+                        cos_theta,
+                        v(1.0, 0.94, 0.86),
+                        ambient,
+                        &mut transmittance,
+                        &mut scattered,
+                    );
+                }
+                let base = v(
+                    self.rgb[3 * i] as f64,
+                    self.rgb[3 * i + 1] as f64,
+                    self.rgb[3 * i + 2] as f64,
+                );
+                let out = base * transmittance + scattered * 255.0;
+                self.put(i, out);
+            }
         }
     }
 }
@@ -666,6 +802,116 @@ mod tests {
             Budget::resolve(Some(8.0), Some(GpuKind::Integrated)).tier,
             Tier::A
         );
+    }
+
+    #[test]
+    fn pbr_materials_respond_to_metal_roughness_and_emissive() {
+        use crate::scene::pack_material;
+        let base = v(200.0, 40.0, 30.0);
+        let n = v(0.0, 1.0, 0.0);
+        let eye = v(0.0, 3.0, 0.0);
+        let p = O;
+        let sun = v(0.3, 0.9, 0.2).unit();
+        let h = v(90.0, 120.0, 160.0);
+        let s = v(220.0, 225.0, 235.0);
+        let metal = pbr_shade(base, n, eye, p, sun, h, s, pack_material(0.25, 1.0, 0.0));
+        let dielec = pbr_shade(base, n, eye, p, sun, h, s, pack_material(0.25, 0.0, 0.0));
+        assert!(metal.x > metal.y * 2.0, "metal keeps base tint: {metal:?}");
+        assert!(
+            dielec.y > metal.y || dielec.x > metal.x,
+            "different response"
+        );
+        let mirror = pbr_shade(
+            base,
+            n,
+            v(0.0, 1.0, 1.2).unit(),
+            p,
+            sun,
+            h,
+            s,
+            pack_material(0.05, 0.0, 0.0),
+        );
+        let matte = pbr_shade(
+            base,
+            n,
+            v(0.0, 1.0, 1.2).unit(),
+            p,
+            sun,
+            h,
+            s,
+            pack_material(0.95, 0.0, 0.0),
+        );
+        assert!(
+            mirror.x + mirror.y + mirror.z >= matte.x + matte.y + matte.z,
+            "gloss adds specular"
+        );
+        let glow = pbr_shade(
+            base,
+            n,
+            eye,
+            p,
+            v(0.0, -1.0, 0.0),
+            h,
+            s,
+            pack_material(0.8, 0.0, 1.0),
+        );
+        assert!(
+            glow.x > 250.0,
+            "emissive survives without direct light: {glow:?}"
+        );
+    }
+
+    #[test]
+    fn volumetric_fog_occludes_far_and_lights_toward_sun() {
+        let cam = Cam {
+            eye: v(0.0, 1.6, 4.0),
+            right: v(1.0, 0.0, 0.0),
+            up: v(0.0, 1.0, 0.0),
+            forward: v(0.0, 0.0, -1.0),
+            sun: v(0.2, 0.8, -0.5).unit(),
+            sky: v(120.0, 160.0, 220.0),
+            horizon: v(220.0, 230.0, 245.0),
+            focal: 400.0,
+            far_fog: 90.0,
+            dist: 4.0,
+            near_z: 0.035,
+            shadows: false,
+            width: 16,
+            height: 16,
+            layer: 0,
+        };
+        let base_face = |z: f64| Face {
+            a: v(-0.3, 1.5, z),
+            b: v(0.3, 1.5, z),
+            c: v(0.0, 2.1, z),
+            col: 0x808080,
+            group: 1,
+            mat: 0,
+        };
+        let mut near = Raster::new();
+        near.frame(&cam, &[base_face(-1.0)]);
+        let before: Vec<u8> = near.rgb.clone();
+        near.volumetric_fog(0.8, v(0.02, 0.03, 0.06), 0.25);
+        assert_ne!(before, near.rgb, "fog must change the frame");
+        let mut far = Raster::new();
+        far.frame(&cam, &[base_face(-30.0)]);
+        let before_far: Vec<u8> = far.rgb.clone();
+        far.volumetric_fog(0.8, v(0.02, 0.03, 0.06), 0.25);
+        let lum = |b: &[u8]| b.iter().map(|x| *x as u64).sum::<u64>() as f64 / b.len() as f64;
+        let delta_near = (lum(&near.rgb) - lum(&before)).abs();
+        let delta_far = (lum(&far.rgb) - lum(&before_far)).abs();
+        assert!(
+            delta_far > delta_near,
+            "longer ray scatters more: {delta_far} vs {delta_near}"
+        );
+        assert!(
+            near.rgb.iter().all(|x| *x > 0),
+            "fog keeps the image visible"
+        );
+        let mut off = Raster::new();
+        off.frame(&cam, &[base_face(-1.0)]);
+        off.volumetric_fog(0.0, v(0.02, 0.03, 0.06), 0.25);
+        assert_eq!(before, off.rgb, "density zero leaves the frame untouched");
     }
 
     #[test]

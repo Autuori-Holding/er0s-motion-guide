@@ -2,12 +2,26 @@
 @group(0) @binding(1) var samp: sampler;
 // p0: x = threshold, y = intensity, z = radius, w = fog strength.
 // p1: x = light-shaft strength, yz = sun screen position, w = grade strength.
+// p2: rgb = ambient fog colour, w = height falloff scale.
 struct PostParams {
     p0: vec4<f32>,
     p1: vec4<f32>,
+    p2: vec4<f32>,
 };
 @group(0) @binding(2) var<uniform> params: PostParams;
 @group(0) @binding(3) var depth_tex: texture_depth_2d;
+// eye.xyz + near, forward.xyz + far_fog, right.xyz + focal, up.xyz + layer,
+// sun.xyz, horizon.rgb, zenith.rgb.
+struct CamPost {
+    eye_near: vec4<f32>,
+    forward_far: vec4<f32>,
+    right_focal: vec4<f32>,
+    up: vec4<f32>,
+    sun: vec4<f32>,
+    horizon: vec4<f32>,
+    zenith: vec4<f32>,
+};
+@group(0) @binding(4) var<uniform> cam: CamPost;
 
 @vertex
 fn vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
@@ -91,13 +105,42 @@ fn fs(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
         }
     }
 
-    // Depth fog on the composited image; the sky stays untouched.
-    if (p.w > 0.001) {
+    // World-space volumetric height fog: single scattering toward the sun along
+    // the camera ray up to the depth buffer, with Henyey-Greenstein phase and
+    // exponential extinction. Only the shaded pass is fogged.
+    if (p.w > 0.001 && cam.up.w < 0.5) {
+        let pix = pos.xy;
+        let focal = max(cam.right_focal.w, 1.0);
+        let sx = (pix.x - dim.x * 0.5) / focal;
+        let sy = (dim.y * 0.5 - pix.y) / focal;
+        let ray = normalize(cam.forward_far.xyz + cam.right_focal.xyz * sx + cam.up.xyz * sy);
+        let near = cam.eye_near.w;
         let d = textureLoad(depth_tex, vec2<i32>(pos.xy), 0);
-        if (d > 0.00001) {
-            let f = pow(clamp(1.0 - d, 0.0, 1.0), 2.0) * p.w;
-            base = mix(base, vec3<f32>(0.020, 0.032, 0.060), clamp(f, 0.0, 1.0));
+        let max_t = select(
+            min(cam.forward_far.w * 2.0, 90.0),
+            min(near / max(d, 1.0e-6), 90.0),
+            d > 0.00001,
+        );
+        let steps = 24;
+        let dt = max_t / f32(steps);
+        let falloff = max(params.p2.w * 0.125, 0.05);
+        let sigma_scale = p.w * 0.085;
+        let g = 0.55;
+        let cos_t = dot(ray, cam.sun.xyz);
+        let hg = (1.0 - g * g) / max(4.0 * 3.14159265 * pow(max(1.0 + g * g - 2.0 * g * cos_t, 1.0e-4), 1.5), 1.0e-4);
+        let sun_col = vec3<f32>(1.0, 0.94, 0.86);
+        let amb = mix(cam.horizon.rgb, cam.zenith.rgb, 0.35) / 255.0 * 0.55 + params.p2.rgb * 0.32;
+        var trans = 1.0;
+        var scat = vec3<f32>(0.0);
+        for (var i = 0; i < steps; i = i + 1) {
+            let t = (f32(i) + 0.5) * dt;
+            let pnt = cam.eye_near.xyz + ray * t;
+            let height = select(1.0, exp(-max(pnt.y, 0.0) * falloff), pnt.y > 0.0);
+            let step = sigma_scale * height * dt;
+            scat = scat + trans * step * (sun_col * hg + amb);
+            trans = trans * exp(-step);
         }
+        base = base * trans + scat;
     }
 
     // Cinematic finish: gentle filmic shoulder, teal/orange split tone and a

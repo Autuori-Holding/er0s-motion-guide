@@ -29,6 +29,7 @@ struct VOutSM {
     @location(1) @interpolate(flat) grp: u32,
     @location(2) @interpolate(flat) nrm: vec3<f32>,
     @location(3) world: vec3<f32>,
+    @location(4) @interpolate(flat) mat: u32,
 };
 
 @vertex
@@ -51,6 +52,7 @@ fn vs_draw_sm(@builtin(vertex_index) vi_all: u32) -> VOutSM {
     o.grp = m.y;
     o.nrm = n;
     o.world = p;
+    o.mat = m.z;
     return o;
 }
 
@@ -76,8 +78,14 @@ fn fs_surface_sm(v: VOutSM) -> @location(0) vec4<f32> {
     var haze = z / (z + u.vertical.w);
     haze = haze * haze * (2.0 - haze);
     if v.grp == 0u { haze = clamp(1.7 * haze, 0.0, 1.0); }
-    let ndl = max(0.0, dot(v.nrm, u.light.xyz));
-    let sh = select(1.0, shadow_factor(v.world, v.nrm), ndl > 0.0);
-    let col = v.paint_rgb * (0.52 + 0.14 * v.nrm.y + 0.47 * ndl * sh) + vec3<f32>(3.0, 5.0, 8.0);
+    let nn = normalize(v.nrm);
+    let ndl = max(0.0, dot(nn, u.light.xyz));
+    let sh = select(1.0, shadow_factor(v.world, nn), ndl > 0.0);
+    var col = v.paint_rgb;
+    if (v.mat & 0x80000000u) != 0u {
+        col = pbr_shade(v.paint_rgb, nn, v.world, v.mat, sh);
+    } else {
+        col = v.paint_rgb * (0.52 + 0.14 * nn.y + 0.47 * ndl * sh) + vec3<f32>(3.0, 5.0, 8.0);
+    }
     return vec4<f32>(floor(mix(col, u.horizon.rgb, haze)) / 255.0, 1.0);
 }

@@ -1269,6 +1269,13 @@ pub(crate) fn run() -> Result<(), String> {
                                 let (cam, faces) =
                                     render::sample(film, f, layer, clean, &fmt, active_max)?;
                                 r.frame(&cam, &faces);
+                                if layer == 0 && fog > 0.001 {
+                                    r.volumetric_fog(
+                                        fog,
+                                        crate::math::v(0.020, 0.032, 0.060),
+                                        0.25,
+                                    );
+                                }
                                 if let Some((curve, near, far)) = depth_remap_ref {
                                     cozy::remap_depth_frame(
                                         &mut r.rgb, 3, cam.dist, *near, *far, curve,

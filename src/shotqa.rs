@@ -106,6 +106,7 @@ mod tests {
             c,
             col: 0,
             group: 0,
+            mat: 0,
         }
     }
 
