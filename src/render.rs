@@ -319,6 +319,16 @@ pub fn pbr_shade(base: V, normal: V, eye: V, p: V, sun: V, horizon: V, sky: V, m
     (direct + amb_diff + amb_spec + glow) * 255.0
 }
 
+/// Circle of confusion radius in pixels for a depth `z` (metres), focus
+/// distance `focus` and strength 0..1. Mirrors the GPU DoF post pass.
+pub fn dof_coc_px(z: f64, focus: f64, strength: f64, width: usize, height: usize) -> f64 {
+    if !(z.is_finite() && focus > 0.0 && strength > 0.0) {
+        return 0.0;
+    }
+    let ratio = (1.0 - focus / z.max(0.05)).abs().min(1.5);
+    (strength * ratio).clamp(0.0, 1.0) * width.min(height) as f64 * 0.018
+}
+
 /// One step of the volumetric single-scattering integral used by the GPU post
 /// pass and the CPU rasteriser: extinction `sigma` over `dt`, scattering toward
 /// the viewer with a Henyey-Greenstein phase (g = 0.55).
@@ -638,6 +648,50 @@ impl Raster {
         }
     }
 
+    /// Depth-of-field bokeh gather: blur radius grows away from `focus` on both
+    /// sides, using a 16-tap golden-angle disc and the stored inv depth.
+    pub fn depth_of_field(&mut self, focus: f64, strength: f64) {
+        let cam = self.cam;
+        if cam.layer != 0 || focus <= 0.0 || strength <= 0.0 || self.w == 0 || self.h == 0 {
+            return;
+        }
+        let w = self.w;
+        let h = self.h;
+        let src = self.rgb.clone();
+        let far_z = (cam.far_fog * 4.0).max(20.0);
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let inv = self.inv_depth[i] as f64;
+                let z = if inv > 1e-9 { 1.0 / inv } else { far_z };
+                let radius = dof_coc_px(z, focus, strength, w, h);
+                if radius < 0.5 {
+                    continue;
+                }
+                let mut acc = O;
+                for k in 0..16 {
+                    let t = (k as f64 + 0.5) / 16.0;
+                    let r = radius * t.sqrt();
+                    let ang = k as f64 * 2.399_963_229_728_653;
+                    let sx = (x as f64 + ang.cos() * r)
+                        .round()
+                        .clamp(0.0, (w - 1) as f64) as usize;
+                    let sy = (y as f64 + ang.sin() * r)
+                        .round()
+                        .clamp(0.0, (h - 1) as f64) as usize;
+                    let j = sy * w + sx;
+                    acc = acc
+                        + v(
+                            src[3 * j] as f64,
+                            src[3 * j + 1] as f64,
+                            src[3 * j + 2] as f64,
+                        );
+                }
+                self.put(i, acc * (1.0 / 16.0));
+            }
+        }
+    }
+
     /// World-space volumetric height fog with single scattering toward the sun.
     /// Mirrors the 24-step raymarch in `post.wgsl`; only the shaded pass is fogged.
     pub fn volumetric_fog(&mut self, density: f64, fog_color: V, falloff: f64) {
@@ -876,8 +930,8 @@ mod tests {
             dist: 4.0,
             near_z: 0.035,
             shadows: false,
-            width: 16,
-            height: 16,
+            width: 64,
+            height: 64,
             layer: 0,
         };
         let base_face = |z: f64| Face {
@@ -912,6 +966,64 @@ mod tests {
         off.frame(&cam, &[base_face(-1.0)]);
         off.volumetric_fog(0.0, v(0.02, 0.03, 0.06), 0.25);
         assert_eq!(before, off.rgb, "density zero leaves the frame untouched");
+    }
+
+    #[test]
+    fn dof_blurs_out_of_focus_and_keeps_focus_plane() {
+        let cam = Cam {
+            eye: v(0.0, 0.0, 0.0),
+            right: X,
+            up: Y,
+            forward: Z,
+            sun: Y,
+            sky: O,
+            horizon: O,
+            focal: 1.0,
+            far_fog: 45.0,
+            dist: 1.0,
+            near_z: 0.035,
+            shadows: false,
+            width: 64,
+            height: 64,
+            layer: 0,
+        };
+        let (w, h) = (64usize, 64usize);
+        let mut r = Raster::new();
+        r.w = w;
+        r.h = h;
+        r.cam = cam;
+        r.inv_depth = vec![0.2; w * h]; // z = 5 m everywhere
+        r.rgb = vec![0u8; w * h * 3];
+        for y in 0..h {
+            for x in 0..w {
+                let c = if (x / 4 + y / 4) % 2 == 0 {
+                    240u8
+                } else {
+                    15u8
+                };
+                let i = (y * w + x) * 3;
+                r.rgb[i] = c;
+                r.rgb[i + 1] = c;
+                r.rgb[i + 2] = c;
+            }
+        }
+        let contrast = |rgb: &[u8]| -> f64 {
+            rgb.iter().map(|x| (*x as f64 - 127.5).powi(2)).sum::<f64>() / rgb.len() as f64
+        };
+        let before = contrast(&r.rgb);
+        let mut in_focus = Raster::new();
+        in_focus.w = w;
+        in_focus.h = h;
+        in_focus.cam = cam;
+        in_focus.inv_depth = vec![0.2; w * h];
+        in_focus.rgb = r.rgb.clone();
+        in_focus.depth_of_field(5.0, 1.0);
+        assert_eq!(in_focus.rgb, r.rgb, "focus plane stays sharp");
+        r.depth_of_field(1.0, 1.0);
+        assert_ne!(r.rgb, in_focus.rgb);
+        assert!(contrast(&r.rgb) < before, "out of focus lowers contrast");
+        assert!(dof_coc_px(2.0, 5.0, 1.0, 1080, 1920) > dof_coc_px(3.5, 5.0, 1.0, 1080, 1920));
+        assert_eq!(dof_coc_px(5.0, 5.0, 1.0, 1080, 1920), 0.0);
     }
 
     #[test]
