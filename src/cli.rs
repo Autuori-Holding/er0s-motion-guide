@@ -56,6 +56,9 @@ pub(crate) fn run() -> Result<(), String> {
     if args.first().map(|s| s.as_str()) == Some("bonedry") {
         return crate::bonedry::command(&args[1..]);
     }
+    if args.first().map(|s| s.as_str()) == Some("shorts") {
+        return crate::shorts_gen::command(&args[1..]);
+    }
     let all = films::all();
     let (mut name, mut shot, mut start, mut frames) =
         (None::<String>, None::<u32>, None::<u32>, None::<u32>);
@@ -101,6 +104,7 @@ pub(crate) fn run() -> Result<(), String> {
     let mut project_out: Option<String> = None;
     let mut voices_flag = false;
     let mut commercial = false;
+    let mut shorts_qa = false;
     let mut bloom: f64 = 0.0;
     let mut bloom_threshold: f64 = 0.68;
     let mut bloom_radius: f64 = 2.5;
@@ -261,6 +265,7 @@ pub(crate) fn run() -> Result<(), String> {
             "--project-out" => project_out = Some(val("--project-out")?),
             "--voices" => voices_flag = true,
             "--commercial" => commercial = true,
+            "--shorts-qa" => shorts_qa = true,
             "--assets" => assets = true,
             "--nv-preset" => eo.nv_preset = val("--nv-preset")?,
             "--nv-cq" => eo.nv_cq = val("--nv-cq")?,
@@ -815,6 +820,25 @@ pub(crate) fn run() -> Result<(), String> {
     if !have("ffmpeg") {
         return Err("ffmpeg not found on PATH (needs libx264)".into());
     }
+    let mut shorts_report = if shorts_qa {
+        let doc = project_doc
+            .as_ref()
+            .ok_or("--shorts-qa needs --project or --direct")?;
+        if first != 0 || count != total || pack {
+            return Err("--shorts-qa needs a full non-pack project render".into());
+        }
+        let report = shorts_qa::check_project(doc, out_fmt.w, out_fmt.h);
+        if !report.passed {
+            eprintln!("{}", report.to_json());
+            return Err(format!(
+                "Shorts QA failed before render: {}",
+                report.failures.join("; ")
+            ));
+        }
+        Some(report)
+    } else {
+        None
+    };
     let voice_doc: Option<crate::project::ProjectDocument> = if let Some(doc) = &project_doc {
         Some(doc.clone())
     } else if voices_flag && name == "cafe-sketch" {
@@ -1152,6 +1176,29 @@ pub(crate) fn run() -> Result<(), String> {
         edit::mix_files(&audio_inputs, total_s, Path::new(&p))?;
         Some(p)
     };
+    let effective_audio = if shorts_qa {
+        match effective_audio {
+            Some(src) => {
+                let p = edit::cached_file(
+                    "audio-shorts-16",
+                    &name,
+                    "wav",
+                    &format!("{}\n{total_s:.3}", src),
+                );
+                if !Path::new(&p).is_file() {
+                    shorts_qa::normalize_audio(&src, &p, shorts_qa::TARGET_LUFS)?;
+                }
+                Some(p)
+            }
+            None => {
+                return Err(
+                    "--shorts-qa needs an audio track (--voices, --score or --audio)".into(),
+                );
+            }
+        }
+    } else {
+        effective_audio
+    };
     let t0 = std::time::Instant::now();
     // GPU frames come back as RGBA and go to ffmpeg untouched; the CPU rasteriser writes RGB24.
     let in_fmt = if kind == "gpu" { "rgba" } else { "rgb24" };
@@ -1318,6 +1365,23 @@ pub(crate) fn run() -> Result<(), String> {
     let status = ff.wait().map_err(|e| e.to_string())?;
     if !status.success() {
         return Err("ffmpeg failed".into());
+    }
+    if let Some(report) = shorts_report.take() {
+        let lufs = shorts_qa::measure_loudness(&render_out).ok();
+        let duration = shorts_qa::probe_duration(&render_out);
+        let report = shorts_qa::finish(report, lufs, duration);
+        let qa_path = Path::new(&out).with_extension("qa.json");
+        let _ = fs::write(&qa_path, report.to_json());
+        eprintln!(
+            "Shorts QA: {} ({} criteri, {} falliti) -> {}",
+            if report.passed { "PASS" } else { "FAIL" },
+            report.criteria.len(),
+            report.failures.len(),
+            qa_path.display()
+        );
+        if !report.passed {
+            return Err(format!("Shorts QA failed: {}", report.failures.join("; ")));
+        }
     }
     if stills || contact_sheet {
         extract_stills(film, &fmt, &render_out, first, count)?;
