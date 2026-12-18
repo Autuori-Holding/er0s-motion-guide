@@ -13,7 +13,7 @@ use crate::face::Expression;
 use crate::film::{Beat, Film, Shot};
 use crate::lipsync::Mouth;
 use crate::math::*;
-use crate::project::{ProjectDocument, ShotDefinition};
+use crate::project::{ActionRef, ProjectDocument, ShotDefinition};
 use crate::scene::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
@@ -64,6 +64,7 @@ pub fn clip_for(id: &str) -> (Clip, bool) {
         "wave" | "saluta" => (Clip::Wave, false),
         "talk" | "parla" | "says" => (Clip::Talk, false),
         "point" | "indica" => (Clip::Point, false),
+        "listen" | "ascolta" => (Clip::Idle, true),
         "sit_talk" | "siede" => (Clip::SitTalk, true),
         "reach" | "prende" => (Clip::Reach, true),
         "drink" | "beve" => (Clip::Drink, true),
@@ -105,21 +106,29 @@ fn shoot_shot(doc: &ProjectDocument, abs_s: f64) -> Option<&ShotDefinition> {
         .or_else(|| doc.shots.last())
 }
 
+#[derive(Clone, Copy)]
+struct ActiveAction<'a> {
+    clip: &'a str,
+    start_s: f64,
+    end_s: f64,
+    target: Option<&'a str>,
+}
+
 fn active_clip<'a>(
     doc: &'a ProjectDocument,
     shot: Option<&'a ShotDefinition>,
     who: &str,
     abs_s: f64,
-) -> &'a str {
-    let mut best: Option<(&str, f64)> = None;
+) -> Option<ActiveAction<'a>> {
+    let mut best: Option<&'a ActionRef> = None;
     if let Some(sh) = shot {
         for a in &sh.actions {
             if a.character == who
                 && abs_s >= a.start_s - 0.001
                 && abs_s < a.end_s
-                && best.is_none_or(|(_, s)| a.start_s >= s)
+                && best.is_none_or(|b| a.start_s >= b.start_s)
             {
-                best = Some((a.clip.as_str(), a.start_s));
+                best = Some(a);
             }
         }
     }
@@ -130,14 +139,19 @@ fn active_clip<'a>(
                 if a.character == who
                     && abs_s >= a.start_s
                     && abs_s < a.end_s
-                    && best.is_none_or(|(_, s)| a.start_s >= s)
+                    && best.is_none_or(|b| a.start_s >= b.start_s)
                 {
-                    best = Some((a.clip.as_str(), a.start_s));
+                    best = Some(a);
                 }
             }
         }
     }
-    best.map(|(c, _)| c).unwrap_or("idle")
+    best.map(|a| ActiveAction {
+        clip: a.clip.as_str(),
+        start_s: a.start_s,
+        end_s: a.end_s,
+        target: a.target.as_deref(),
+    })
 }
 
 fn speaker_mouth(state: &ProjectState, speaker: &str, abs_s: f64) -> Option<(f64, f64)> {
@@ -368,6 +382,10 @@ fn cafe_set(s: &mut Scene) {
             8,
         );
     }
+    table_props(s);
+}
+
+fn table_props(s: &mut Scene) {
     s.group = PROP;
     s.tube(
         v(0.0, TABLE_TOP - 0.035, 0.25),
@@ -398,6 +416,127 @@ fn cafe_set(s: &mut Scene) {
     );
     chair(s, -1.08, 0.25, PI / 2.0);
     chair(s, 1.08, 0.25, -PI / 2.0);
+}
+
+fn studio_set(s: &mut Scene) {
+    s.high = v(188.0, 190.0, 196.0);
+    s.low = v(238.0, 238.0, 240.0);
+    s.sun = v(0.50, 0.90, 0.45);
+    s.far_fog = 45.0;
+    s.group = SET;
+    // Seamless grey cyclorama: floor, back flat and two side flats.
+    s.cuboid(
+        Frame::default(),
+        v(0.0, -0.05, 0.0),
+        v(24.0, 0.1, 24.0),
+        0x8e9096,
+    );
+    s.cuboid(
+        Frame::default(),
+        v(0.0, 3.0, -4.0),
+        v(18.0, 6.0, 0.15),
+        0xb8bcc4,
+    );
+    s.cuboid(
+        Frame::default(),
+        v(-6.0, 2.5, 0.0),
+        v(0.15, 5.0, 10.0),
+        0x9fa3aa,
+    );
+    s.cuboid(
+        Frame::default(),
+        v(6.0, 2.5, 0.0),
+        v(0.15, 5.0, 10.0),
+        0x9fa3aa,
+    );
+    // Softboxes on stands.
+    for (x, z) in [(-3.2f64, -1.2f64), (3.2, -1.2)] {
+        s.tube(v(x, 0.0, z), v(x, 2.2, z), 0.035, 0.03, 0x2e2a33, 6, 1.0);
+        s.cuboid(
+            Frame::default(),
+            v(x, 2.6, z + 0.2),
+            v(1.0, 0.75, 0.12),
+            0xfff1d6,
+        );
+    }
+    table_props(s);
+}
+
+fn exterior_set(s: &mut Scene) {
+    s.high = v(120.0, 170.0, 230.0);
+    s.low = v(225.0, 235.0, 245.0);
+    s.sun = v(0.35, 0.75, 0.45);
+    s.far_fog = 90.0;
+    s.group = SET;
+    s.cuboid(
+        Frame::default(),
+        v(0.0, -0.05, 0.0),
+        v(40.0, 0.1, 40.0),
+        0x5f7f4c,
+    );
+    s.cuboid(
+        Frame::default(),
+        v(0.0, 0.02, 4.0),
+        v(2.2, 0.04, 18.0),
+        0x9b8b72,
+    );
+    for (x, z, r) in [
+        (-12.0f64, -9.0f64, 5.0f64),
+        (11.0, -12.0, 7.0),
+        (0.0, -16.0, 9.0),
+    ] {
+        s.ball(
+            Frame::default(),
+            v(x, -1.0, z),
+            v(r * 1.7, r, r * 0.6),
+            0x6f8f5e,
+            Basis::default(),
+            10,
+        );
+    }
+    for (x, z) in [(-4.0f64, -2.4f64), (4.2, -2.6), (-5.6, 1.2)] {
+        s.tube(v(x, 0.0, z), v(x, 2.4, z), 0.11, 0.08, 0x5d4630, 6, 1.0);
+        s.ball(
+            Frame::default(),
+            v(x, 2.8, z),
+            v(0.95, 0.85, 0.95),
+            0x4d7a3a,
+            Basis::default(),
+            9,
+        );
+    }
+    table_props(s);
+}
+
+fn solid_set(s: &mut Scene) {
+    s.high = v(42.0, 46.0, 58.0);
+    s.low = v(96.0, 106.0, 126.0);
+    s.sun = v(0.55, 0.80, 0.35);
+    s.far_fog = 30.0;
+    s.group = SET;
+    s.cuboid(
+        Frame::default(),
+        v(0.0, -0.05, 0.0),
+        v(24.0, 0.1, 24.0),
+        0x3f4656,
+    );
+    s.cuboid(
+        Frame::default(),
+        v(0.0, 3.0, -4.0),
+        v(18.0, 6.0, 0.15),
+        0x59627a,
+    );
+    table_props(s);
+}
+
+fn env_set(s: &mut Scene, environment: &str) {
+    match environment {
+        "studio" => studio_set(s),
+        "exterior" => exterior_set(s),
+        "solid" => solid_set(s),
+        "empty" => {}
+        _ => cafe_set(s),
+    }
 }
 
 fn apply_camera(s: &mut Scene, shot: &ShotDefinition, u: f64, focus: V) {
@@ -563,7 +702,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     s.far_fog = 45.0;
     let focus = focus_point(doc, shot);
     apply_camera(s, shot, u, focus);
-    cafe_set(s);
+    env_set(s, &doc.environment);
     if !state.set_faces.is_empty() {
         s.group = SET;
         s.triangles.extend_from_slice(&state.set_faces);
@@ -572,14 +711,25 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         return;
     }
     let shot_ref = shoot_shot(doc, abs_s);
+    let mut actor_points: Vec<Option<ActorPoint>> = vec![None; doc.characters.len()];
     for (i, c) in doc.characters.iter().enumerate() {
         let spec = spec_for(&c.preset);
         let (root, yaw, fixed_seat) = seat(i, spec.species);
-        let clip_id = active_clip(doc, shot_ref, &c.id, abs_s);
+        let active = active_clip(doc, shot_ref, &c.id, abs_s);
+        let clip_id = active.map(|a| a.clip).unwrap_or("idle");
+        let clip_t = active
+            .map(|a| (abs_s - a.start_s).max(0.0))
+            .unwrap_or(abs_s);
+        let forward = v(yaw.sin(), 0.0, yaw.cos());
         if let Some(asset_id) = &c.asset {
             match resolve_asset(asset_id) {
                 Some(path) => {
                     let frame = Frame::default().at(v(root.x, 0.0, root.z), ry(yaw));
+                    actor_points[i] = Some(ActorPoint {
+                        hand_r: v(root.x, 0.92, root.z) + forward * 0.32,
+                        head: v(root.x, 1.08, root.z),
+                        forward,
+                    });
                     if path.to_ascii_lowercase().ends_with(".gltf") {
                         draw_static_gltf(s, frame, &path, 0xb9bec4);
                     } else {
@@ -589,7 +739,8 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
                             "wave" => "wave",
                             other => other,
                         };
-                        crate::glb::draw_animated(s, frame, &path, anim, abs_s, &[], 0);
+                        s.group = LEAD;
+                        crate::glb::draw_animated(s, frame, &path, anim, clip_t, &[], 0);
                     }
                 }
                 None => {
@@ -599,13 +750,17 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
                     // Fall back to the procedural character so a missing asset
                     // never blanks the frame.
                     let pose = Pose::sitting();
-                    let _ = pose;
-                    draw_character(s, &spec, root, yaw, &pose, abs_s);
+                    let skel = draw_character(s, &spec, root, yaw, &pose, abs_s);
+                    actor_points[i] = Some(ActorPoint {
+                        hand_r: skel.hand_r,
+                        head: skel.head,
+                        forward,
+                    });
                 }
             }
             continue;
         }
-        let mut pose = pose_for(clip_id, abs_s, speeds(i), fixed_seat);
+        let mut pose = pose_for(clip_id, clip_t, speeds(i), fixed_seat);
         if let Some((open, wide)) = speaker_mouth(&state, &c.id, abs_s) {
             if open > 0.04 {
                 pose.mouth = open.clamp(0.0, 1.0);
@@ -613,11 +768,64 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
                 pose.head_pitch *= 1.0 - 0.15 * wide;
             }
         }
-        draw_character(s, &spec, root, yaw, &pose, abs_s);
+        let skel = draw_character(s, &spec, root, yaw, &pose, abs_s);
+        actor_points[i] = Some(ActorPoint {
+            hand_r: skel.hand_r,
+            head: skel.head,
+            forward,
+        });
     }
-    // A pair of cups on the table ties the set together.
-    cup(s, v(-0.34, TABLE_TOP, 0.32), 0xc74b2e);
-    cup(s, v(0.40, TABLE_TOP, 0.16), 0x2e6fc7);
+    // Cups on the table; an active action's `target` moves the named prop to
+    // the actor's hand (reach) or lips (drink).
+    for (name, rest, col) in [
+        ("marco_cup", v(-0.34, TABLE_TOP, 0.32), 0xc74b2e),
+        ("luca_cup", v(0.40, TABLE_TOP, 0.16), 0x2e6fc7),
+    ] {
+        let mut pos = rest;
+        let mut chosen: Option<(u8, f64, ActiveAction, Option<ActorPoint>)> = None;
+        for (i, c) in doc.characters.iter().enumerate() {
+            let Some(act) = active_clip(doc, shot_ref, &c.id, abs_s) else {
+                continue;
+            };
+            if act.target != Some(name) || !matches!(act.clip, "drink" | "reach") {
+                continue;
+            }
+            let pri = if act.clip == "drink" { 2 } else { 1 };
+            let take = match chosen {
+                None => true,
+                Some((p, s, _, _)) => pri > p || (pri == p && act.start_s >= s),
+            };
+            if take {
+                chosen = Some((pri, act.start_s, act, actor_points[i]));
+            }
+        }
+        if let Some((_, _, act, Some(pt))) = chosen {
+            let dur = (act.end_s - act.start_s).max(0.001);
+            let ct = (abs_s - act.start_s).clamp(0.0, dur);
+            let edge = (dur * 0.25).clamp(0.05, 0.4);
+            let lift = if ct < edge {
+                smooth(0.0, edge, ct)
+            } else if ct > dur - edge {
+                1.0 - smooth(dur - edge, dur, ct)
+            } else {
+                1.0
+            };
+            let dest = if act.clip == "drink" {
+                pt.head + pt.forward * 0.16 + v(0.0, -0.02, 0.0)
+            } else {
+                pt.hand_r + v(0.0, 0.04, 0.0)
+            };
+            pos = rest + (dest - rest) * lift;
+        }
+        cup(s, pos, col);
+    }
+}
+
+#[derive(Clone, Copy)]
+struct ActorPoint {
+    hand_r: V,
+    head: V,
+    forward: V,
 }
 
 /// Import a mesh as a static set piece, normalised to two metres on the floor.
@@ -825,5 +1033,117 @@ mod tests {
         let doc = ProjectDocument::from_json(text).unwrap();
         let film = film_for(&doc).unwrap();
         assert_eq!(film.total(), 600);
+    }
+
+    #[test]
+    fn environments_build_distinct_sets_and_render() {
+        let _guard = serial();
+        let mut counts = Vec::new();
+        for env in crate::project::ENVIRONMENTS {
+            let mut doc = ProjectDocument::cafe_sketch();
+            doc.environment = env.to_string();
+            let film = film_for(&doc).unwrap();
+            let mut s = Scene::new(false);
+            stage(&mut s, &mut film.beat(0).unwrap());
+            let set_tris = s.triangles.iter().filter(|f| f.group == SET).count();
+            counts.push((env, set_tris));
+        }
+        assert_eq!(counts[0].0, "cafe");
+        for (env, n) in &counts {
+            assert_eq!(
+                *env == "empty",
+                *n == 0,
+                "{env} has {n} set faces: {counts:?}"
+            );
+        }
+        assert_ne!(counts[0].1, counts[1].1);
+        let empty_doc = {
+            let mut doc = ProjectDocument::cafe_sketch();
+            doc.environment = "empty".to_string();
+            doc
+        };
+        let film = film_for(&empty_doc).unwrap();
+        let mut s = Scene::new(false);
+        stage(&mut s, &mut film.beat(0).unwrap());
+        assert_eq!(s.triangles.iter().filter(|f| f.group == SET).count(), 0);
+    }
+
+    #[test]
+    fn target_moves_the_named_cup_to_the_actor() {
+        let _guard = serial();
+        let doc = ProjectDocument::cafe_sketch();
+        let film = film_for(&doc).unwrap();
+        let max_cup_y = |frame: u32| -> f64 {
+            let mut s = Scene::new(false);
+            stage(&mut s, &mut film.beat(frame).unwrap());
+            s.triangles
+                .iter()
+                .filter(|f| f.group == PROP && f.col == 0xc74b2e)
+                .flat_map(|f| [f.a.y, f.b.y, f.c.y])
+                .fold(f64::NEG_INFINITY, f64::max)
+        };
+        let rest_y = max_cup_y(0);
+        let raised_y = max_cup_y(13 * 30);
+        assert!(
+            raised_y > rest_y + 0.25,
+            "target cup should rise from {rest_y:.2} to {raised_y:.2}"
+        );
+    }
+
+    #[test]
+    fn glb_animation_time_starts_at_the_action_start() {
+        let _guard = serial();
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.duration_s = 4.0;
+        doc.shots = vec![ShotDefinition {
+            name: "Swing".to_string(),
+            start_s: 0.0,
+            end_s: 4.0,
+            camera: "static".to_string(),
+            lens_mm: 35.0,
+            actions: vec![ActionRef {
+                character: "marco".to_string(),
+                clip: "swing".to_string(),
+                start_s: 1.0,
+                end_s: 2.0,
+                target: None,
+            }],
+        }];
+        doc.audio.lines.clear();
+        doc.characters.truncate(1);
+        doc.characters[0].asset = Some("fixtures/rigged-bar-animated.glb".to_string());
+        doc.characters[0].preset = "gltf".to_string();
+        let film = film_for(&doc).unwrap();
+        let mut at_start = Scene::new(false);
+        stage(&mut at_start, &mut film.beat(30).unwrap()); // action t = 0
+        let lead = |s: &Scene| -> Vec<[f64; 3]> {
+            s.triangles
+                .iter()
+                .filter(|f| f.group == LEAD)
+                .map(|f| [f.a.x, f.a.y, f.a.z])
+                .collect()
+        };
+        let start_pose = lead(&at_start);
+        assert!(!start_pose.is_empty());
+        let mut at_zero = Scene::new(false);
+        stage(&mut at_zero, &mut film.beat(0).unwrap());
+        // Without an active action the clip falls back to idle; compare with
+        // the same action at t=0 in a second document instead.
+        let mut doc2 = doc.clone();
+        doc2.shots[0].actions[0].start_s = 0.0;
+        doc2.shots[0].actions[0].end_s = 1.0;
+        let film2 = film_for(&doc2).unwrap();
+        let mut at_abs0 = Scene::new(false);
+        stage(&mut at_abs0, &mut film2.beat(0).unwrap());
+        let p0 = lead(&at_abs0);
+        assert_eq!(start_pose.len(), p0.len());
+        for (a, b) in start_pose.iter().zip(p0.iter()) {
+            for k in 0..3 {
+                assert!(
+                    (a[k] - b[k]).abs() < 1e-6,
+                    "t=0 pose must match relative to action start: {a:?} vs {b:?}"
+                );
+            }
+        }
     }
 }

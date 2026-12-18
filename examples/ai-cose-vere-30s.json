@@ -1,0 +1,77 @@
+{
+  "version": 2,
+  "title": "L'AI fa cose vere",
+  "duration_s": 30.0,
+  "fps": 30,
+  "width": 1080,
+  "height": 1920,
+  "seed": 20261218,
+  "environment": "studio",
+  "assets": [],
+  "characters": [
+    { "id": "marco", "preset": "marco", "voice": "it_m_m1" },
+    { "id": "sofia", "preset": "sofia", "voice": "it_f_f1" }
+  ],
+  "shots": [
+    {
+      "name": "apertura",
+      "start_s": 0.0,
+      "end_s": 7.0,
+      "camera": "static",
+      "lens_mm": 35.0,
+      "actions": [
+        { "character": "marco", "clip": "talk", "start_s": 0.8, "end_s": 4.6 },
+        { "character": "sofia", "clip": "listen", "start_s": 0.5, "end_s": 7.0 }
+      ]
+    },
+    {
+      "name": "render",
+      "start_s": 7.0,
+      "end_s": 15.0,
+      "camera": "push_in",
+      "lens_mm": 40.0,
+      "actions": [
+        { "character": "sofia", "clip": "talk", "start_s": 7.4, "end_s": 11.6 },
+        { "character": "marco", "clip": "listen", "start_s": 7.0, "end_s": 11.8 },
+        { "character": "marco", "clip": "point", "start_s": 12.0, "end_s": 15.0 }
+      ]
+    },
+    {
+      "name": "regia",
+      "start_s": 15.0,
+      "end_s": 23.0,
+      "camera": "pan",
+      "lens_mm": 35.0,
+      "actions": [
+        { "character": "sofia", "clip": "talk", "start_s": 15.4, "end_s": 19.2 },
+        { "character": "marco", "clip": "listen", "start_s": 15.0, "end_s": 19.2 },
+        { "character": "marco", "clip": "talk", "start_s": 19.4, "end_s": 23.0 },
+        { "character": "sofia", "clip": "listen", "start_s": 19.3, "end_s": 23.0 }
+      ]
+    },
+    {
+      "name": "chiusura",
+      "start_s": 23.0,
+      "end_s": 30.0,
+      "camera": "orbit",
+      "lens_mm": 40.0,
+      "actions": [
+        { "character": "marco", "clip": "talk", "start_s": 23.4, "end_s": 26.8 },
+        { "character": "sofia", "clip": "wave", "start_s": 27.0, "end_s": 30.0 }
+      ]
+    }
+  ],
+  "audio": {
+    "lines": [
+      { "speaker": "marco", "text": "L'AI non resta una promessa: accende un motore.", "start_s": 0.8 },
+      { "speaker": "sofia", "text": "Guarda: trasforma un copione in un video verticale.", "start_s": 7.6 },
+      { "speaker": "marco", "text": "Sceglie inquadrature e luci per ogni scena.", "start_s": 12.0 },
+      { "speaker": "sofia", "text": "Poi aggiunge musica, voce e sottotitoli.", "start_s": 15.8 },
+      { "speaker": "marco", "text": "Gira tutto su una CPU, senza studio enorme.", "start_s": 19.6 },
+      { "speaker": "marco", "text": "L'AI fa cose vere. E adesso lo vedi.", "start_s": 23.6 },
+      { "speaker": "sofia", "text": "Copione, regia e audio in un comando.", "start_s": 27.0 }
+    ],
+    "music": null
+  },
+  "render": { "renderer": "cpu", "width": 1080, "height": 1920 }
+}

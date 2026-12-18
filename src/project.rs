@@ -7,6 +7,69 @@
 use serde::{Deserialize, Serialize};
 
 pub const PROJECT_IR_VERSION: u32 = 2;
+pub const ENVIRONMENTS: [&str; 5] = ["cafe", "studio", "exterior", "empty", "solid"];
+
+fn default_environment() -> String {
+    "cafe".to_string()
+}
+
+fn known_clip(id: &str) -> bool {
+    matches!(
+        id.to_ascii_lowercase().as_str(),
+        "idle"
+            | "walk"
+            | "cammina"
+            | "run"
+            | "corre"
+            | "carry"
+            | "porta"
+            | "wave"
+            | "saluta"
+            | "talk"
+            | "parla"
+            | "says"
+            | "listen"
+            | "ascolta"
+            | "point"
+            | "indica"
+            | "sit_talk"
+            | "siede"
+            | "reach"
+            | "prende"
+            | "drink"
+            | "beve"
+            | "angry_point"
+            | "angry"
+            | "arrabbiato"
+            | "laugh"
+            | "ride"
+    )
+}
+
+fn known_camera(label: &str) -> bool {
+    matches!(
+        label.to_ascii_lowercase().as_str(),
+        "static"
+            | "wide"
+            | "campo_largo"
+            | "campo largo"
+            | "establishing"
+            | "close"
+            | "close-up"
+            | "close_up"
+            | "primo_piano"
+            | "primo piano"
+            | "dolly_in"
+            | "dolly"
+            | "carrellata"
+            | "push_in"
+            | "push in"
+            | "orbit"
+            | "orbita"
+            | "pan"
+            | "panoramica"
+    )
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectDocument {
@@ -18,6 +81,10 @@ pub struct ProjectDocument {
     pub height: u32,
     /// Explicit seed for every procedural generation in this project.
     pub seed: u64,
+    /// Built-in environment: `cafe`, `studio`, `exterior`, `empty` or `solid`.
+    /// Older documents without the field load as `cafe`.
+    #[serde(default = "default_environment")]
+    pub environment: String,
     /// Asset ids resolved through the asset registry (`crate::assets`).
     pub assets: Vec<String>,
     pub characters: Vec<CharacterDefinition>,
@@ -104,19 +171,45 @@ impl ProjectDocument {
                 self.width, self.height
             ));
         }
-        if self.duration_s.is_nan() || self.duration_s <= 0.0 {
-            return Err("project duration must be positive".into());
+        if !self.duration_s.is_finite() || self.duration_s <= 0.0 {
+            return Err("project duration must be finite and positive".into());
+        }
+        if !ENVIRONMENTS.contains(&self.environment.as_str()) {
+            return Err(format!(
+                "unknown environment '{}' (expected cafe, studio, exterior, empty or solid)",
+                self.environment
+            ));
+        }
+        let mut assets: Vec<&str> = Vec::new();
+        for asset in &self.assets {
+            if asset.trim().is_empty() {
+                return Err("asset id must not be empty".into());
+            }
+            if assets.contains(&asset.as_str()) {
+                return Err(format!("duplicate asset id '{asset}'"));
+            }
+            assets.push(asset);
         }
         if self.characters.is_empty() {
             return Err("project needs at least one character".into());
         }
         let mut ids: Vec<&str> = Vec::new();
         for c in &self.characters {
-            if c.id.is_empty() || c.preset.is_empty() {
+            if c.id.trim().is_empty() || c.preset.trim().is_empty() {
                 return Err("character id and preset/asset must not be empty".into());
             }
             if ids.contains(&c.id.as_str()) {
                 return Err(format!("duplicate character id '{}'", c.id));
+            }
+            if let Some(asset) = &c.asset {
+                if asset.trim().is_empty() {
+                    return Err(format!("character '{}' has an empty asset", c.id));
+                }
+            }
+            if let Some(voice) = &c.voice {
+                if voice.trim().is_empty() {
+                    return Err(format!("character '{}' has an empty voice", c.id));
+                }
             }
             ids.push(&c.id);
         }
@@ -124,31 +217,90 @@ impl ProjectDocument {
             return Err("project needs at least one shot".into());
         }
         let eps = 0.01;
-        for sh in &self.shots {
+        let mut names: Vec<&str> = Vec::new();
+        let mut prev_end = 0.0f64;
+        for (si, sh) in self.shots.iter().enumerate() {
+            if sh.name.trim().is_empty() {
+                return Err("shot name must not be empty".into());
+            }
+            if names.contains(&sh.name.as_str()) {
+                return Err(format!("duplicate shot name '{}'", sh.name));
+            }
+            names.push(&sh.name);
+            if !sh.start_s.is_finite() || !sh.end_s.is_finite() {
+                return Err(format!("shot '{}' has a non-finite time", sh.name));
+            }
             if sh.end_s <= sh.start_s || sh.start_s < 0.0 || sh.end_s > self.duration_s + eps {
                 return Err(format!(
                     "shot '{}' {}..{}s outside the project duration",
                     sh.name, sh.start_s, sh.end_s
                 ));
             }
+            if si > 0 && sh.start_s < prev_end - eps {
+                return Err(format!(
+                    "shot '{}' starts at {}s, before the previous shot ends at {}s",
+                    sh.name, sh.start_s, prev_end
+                ));
+            }
+            prev_end = sh.end_s;
             if !(8.0..=200.0).contains(&sh.lens_mm) {
                 return Err(format!(
                     "shot '{}' lens {}mm outside 8..=200",
                     sh.name, sh.lens_mm
                 ));
             }
-            for a in &sh.actions {
-                if !ids.contains(&a.character.as_str()) {
+            if !known_camera(&sh.camera) {
+                return Err(format!(
+                    "shot '{}' has unknown camera '{}'",
+                    sh.name, sh.camera
+                ));
+            }
+            for (ai, a) in sh.actions.iter().enumerate() {
+                let Some(ch) = self.characters.iter().find(|c| c.id == a.character) else {
                     return Err(format!(
                         "shot '{}' uses unknown character '{}'",
                         sh.name, a.character
                     ));
-                }
-                if a.clip.is_empty() || a.end_s <= a.start_s {
+                };
+                if a.clip.trim().is_empty() || a.end_s <= a.start_s {
                     return Err(format!(
                         "shot '{}' has an empty or inverted action",
                         sh.name
                     ));
+                }
+                if !a.start_s.is_finite() || !a.end_s.is_finite() {
+                    return Err(format!("shot '{}' has a non-finite action time", sh.name));
+                }
+                if a.start_s < sh.start_s - eps || a.end_s > sh.end_s + eps {
+                    return Err(format!(
+                        "shot '{}' action '{}' {}..{}s is outside the shot {}..{}s",
+                        sh.name, a.clip, a.start_s, a.end_s, sh.start_s, sh.end_s
+                    ));
+                }
+                if ch.asset.is_none() && !known_clip(&a.clip) {
+                    return Err(format!(
+                        "shot '{}' uses unknown animation clip '{}'",
+                        sh.name, a.clip
+                    ));
+                }
+                if let Some(target) = &a.target {
+                    if target.trim().is_empty() {
+                        return Err(format!(
+                            "shot '{}' action '{}' has an empty target",
+                            sh.name, a.clip
+                        ));
+                    }
+                }
+                for b in &sh.actions[ai + 1..] {
+                    if b.character == a.character
+                        && a.start_s < b.end_s - eps
+                        && b.start_s < a.end_s - eps
+                    {
+                        return Err(format!(
+                            "shot '{}' has overlapping actions for '{}'",
+                            sh.name, a.character
+                        ));
+                    }
                 }
             }
         }
@@ -159,12 +311,20 @@ impl ProjectDocument {
                     line.speaker
                 ));
             }
-            if line.text.trim().is_empty() || line.start_s < 0.0 || line.start_s >= self.duration_s
+            if !line.start_s.is_finite()
+                || line.text.trim().is_empty()
+                || line.start_s < 0.0
+                || line.start_s >= self.duration_s
             {
                 return Err(format!(
                     "dialogue line for '{}' is empty or outside the timeline",
                     line.speaker
                 ));
+            }
+        }
+        if let Some(music) = &self.audio.music {
+            if music.trim().is_empty() {
+                return Err("audio music id must not be empty".into());
             }
         }
         if !matches!(self.render.renderer.as_str(), "cpu" | "gpu" | "auto") {
@@ -205,6 +365,7 @@ impl ProjectDocument {
             width: 1920,
             height: 1080,
             seed: 20261214,
+            environment: "cafe".to_string(),
             assets: Vec::new(),
             characters: vec![
                 CharacterDefinition {
@@ -335,5 +496,53 @@ mod tests {
         let mut doc = ProjectDocument::cafe_sketch();
         doc.shots[0].end_s = 99.0;
         assert!(doc.validate().is_err());
+    }
+
+    #[test]
+    fn timeline_overlaps_and_action_bounds_are_rejected() {
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.shots[1].start_s = 4.5;
+        assert!(doc.validate().is_err(), "overlapping shots must fail");
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.shots[0].actions[0].end_s = 6.0;
+        assert!(doc.validate().is_err(), "action past shot end must fail");
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.shots[0].actions.push(ActionRef {
+            character: "marco".to_string(),
+            clip: "wave".to_string(),
+            start_s: 3.0,
+            end_s: 4.0,
+            target: None,
+        });
+        assert!(doc.validate().is_err(), "overlapping actions must fail");
+    }
+
+    #[test]
+    fn clips_cameras_and_environments_are_validated() {
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.shots[0].actions[0].clip = "not-a-clip".to_string();
+        assert!(doc.validate().is_err());
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.shots[0].camera = "flyaway".to_string();
+        assert!(doc.validate().is_err());
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.environment = "mars".to_string();
+        assert!(doc.validate().is_err());
+        let mut doc = ProjectDocument::cafe_sketch();
+        doc.shots[0].actions[0].target = Some(" ".to_string());
+        assert!(doc.validate().is_err());
+        for env in ENVIRONMENTS {
+            let mut doc = ProjectDocument::cafe_sketch();
+            doc.environment = env.to_string();
+            doc.validate().unwrap();
+        }
+    }
+
+    #[test]
+    fn legacy_documents_default_to_the_cafe_environment() {
+        let text = include_str!("../examples/cafe.json");
+        let doc = ProjectDocument::from_json(text).unwrap();
+        assert_eq!(doc.environment, "cafe");
+        assert_eq!(doc.shots[2].actions[0].clip, "drink");
     }
 }
