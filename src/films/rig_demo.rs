@@ -41,7 +41,12 @@ pub fn stage(s: &mut Scene, b: &mut Beat) {
         s.camera(v(0.0, 1.52, 1.55), v(0.0, 1.47, 0.0), 50.0);
         s.shadows = false;
         s.group = BACKDROP;
-        s.cuboid(Frame::default(), v(0.0, 1.2, -1.2), v(4.0, 3.2, 0.1), 0x27303d);
+        s.cuboid(
+            Frame::default(),
+            v(0.0, 1.2, -1.2),
+            v(4.0, 3.2, 0.1),
+            0x27303d,
+        );
         s.group = LEAD;
         crate::character::draw(
             s,
@@ -57,12 +62,27 @@ pub fn stage(s: &mut Scene, b: &mut Beat) {
 fn grid(s: &mut Scene) {
     s.shadows = false;
     s.group = GROUND;
-    s.cuboid(Frame::default(), v(0.0, -0.06, 0.0), v(14.0, 0.1, 14.0), 0x10161f);
+    s.cuboid(
+        Frame::default(),
+        v(0.0, -0.06, 0.0),
+        v(14.0, 0.1, 14.0),
+        0x10161f,
+    );
     s.group = SET;
     for i in -7..=7 {
         let k = i as f64;
-        s.cuboid(Frame::default(), v(k, 0.0, 0.0), v(0.012, 0.006, 14.0), 0x223144);
-        s.cuboid(Frame::default(), v(0.0, 0.0, k), v(14.0, 0.006, 0.012), 0x223144);
+        s.cuboid(
+            Frame::default(),
+            v(k, 0.0, 0.0),
+            v(0.012, 0.006, 14.0),
+            0x223144,
+        );
+        s.cuboid(
+            Frame::default(),
+            v(0.0, 0.0, k),
+            v(14.0, 0.006, 0.012),
+            0x223144,
+        );
     }
 }
 
@@ -70,8 +90,8 @@ pub fn film() -> Film {
     Film {
         fps: 30,
         shots: vec![
-            Shot { name: "Barra rigata", length: 90, stage },
-            Shot { name: "Bocca dal WAV", length: 90, stage },
+            Shot::new("Barra rigata", 90, stage),
+            Shot::new("Bocca dal WAV", 90, stage),
         ],
     }
 }

@@ -2062,21 +2062,9 @@ pub fn film() -> Film {
     Film {
         fps: 30,
         shots: vec![
-            Shot {
-                name: "Cloud to planets",
-                length: 802,
-                stage,
-            },
-            Shot {
-                name: "Collision",
-                length: 185,
-                stage,
-            },
-            Shot {
-                name: "Orbits to black hole",
-                length: 1319,
-                stage,
-            },
+            Shot::new("Cloud to planets", 802, stage),
+            Shot::new("Collision", 185, stage),
+            Shot::new("Orbits to black hole", 1319, stage),
         ],
     }
 }

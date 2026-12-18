@@ -7,12 +7,15 @@ cross-section of 0.30. Rings at y=0, 0.7, 1.4, 2.0 carry joints (0,0,0),
 bends smoothly at the mid and tip bones.
 """
 
+import copy
 import json
+import math
 import struct
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "fixtures" / "rigged-bar.glb"
+OUT_ANIM = ROOT / "fixtures" / "rigged-bar-animated.glb"
 
 RINGS = (0.0, 0.7, 1.4, 2.0)
 HALF = 0.15
@@ -110,19 +113,74 @@ def build():
         ],
     }
 
-    text = json.dumps(doc, separators=(",", ":")).encode("utf-8")
-    while len(text) % 4:
-        text += b" "
-    total = 12 + 8 + len(text) + 8 + len(blob)
-    out = bytearray()
-    out.extend(struct.pack("<III", 0x46546C67, 2, total))
-    out.extend(struct.pack("<II", len(text), 0x4E4F534A))
-    out.extend(text)
-    out.extend(struct.pack("<II", len(blob), 0x004E4942))
-    out.extend(blob)
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    OUT.write_bytes(out)
-    print(f"wrote {OUT} ({len(out)} bytes, {len(idx) // 3} triangles)")
+    def write_glb(path, d, blob_bytes):
+        text = json.dumps(d, separators=(",", ":")).encode("utf-8")
+        while len(text) % 4:
+            text += b" "
+        total = 12 + 8 + len(text) + 8 + len(blob_bytes)
+        out = bytearray()
+        out.extend(struct.pack("<III", 0x46546C67, 2, total))
+        out.extend(struct.pack("<II", len(text), 0x4E4F534A))
+        out.extend(text)
+        out.extend(struct.pack("<II", len(blob_bytes), 0x004E4942))
+        out.extend(blob_bytes)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(out)
+        print(f"wrote {path} ({len(out)} bytes, {len(idx) // 3} triangles)")
+        return out
+
+    write_glb(OUT, doc, blob)
+
+    # Same bar with one quaternion animation "swing" on the mid and tip bones.
+    anim_doc = copy.deepcopy(doc)
+    anim_blob = bytearray(blob)
+    times = [0.0, 0.5, 1.0]
+    time_bytes = b"".join(struct.pack("<f", t) for t in times)
+    while len(anim_blob) % 4:
+        anim_blob.append(0)
+    views.append({"buffer": 0, "byteOffset": len(anim_blob), "byteLength": len(time_bytes)})
+    anim_blob.extend(time_bytes)
+    time_view = len(views) - 1
+
+    def quat_keys(angles):
+        out = bytearray()
+        for a in angles:
+            out.extend(struct.pack("<4f", 0.0, 0.0, math.sin(a / 2.0), math.cos(a / 2.0)))
+        return bytes(out)
+
+    def add_rot(angles):
+        data = quat_keys(angles)
+        while len(anim_blob) % 4:
+            anim_blob.append(0)
+        views.append({"buffer": 0, "byteOffset": len(anim_blob), "byteLength": len(data)})
+        anim_blob.extend(data)
+        vw = len(views) - 1
+        anim_doc["accessors"].append({
+            "bufferView": vw, "componentType": 5126, "count": len(angles), "type": "VEC4",
+        })
+        return len(anim_doc["accessors"]) - 1
+
+    anim_doc["bufferViews"] = views
+    anim_doc["accessors"].append({
+        "bufferView": time_view, "componentType": 5126, "count": len(times), "type": "SCALAR",
+        "min": [min(times)], "max": [max(times)],
+    })
+    time_acc = len(anim_doc["accessors"]) - 1
+    mid_acc = add_rot([0.0, 0.45, 0.0])
+    tip_acc = add_rot([0.0, -0.5, 0.0])
+    anim_doc["animations"] = [{
+        "name": "swing",
+        "samplers": [
+            {"input": time_acc, "output": mid_acc, "interpolation": "LINEAR"},
+            {"input": time_acc, "output": tip_acc, "interpolation": "LINEAR"},
+        ],
+        "channels": [
+            {"sampler": 0, "target": {"node": 1, "path": "rotation"}},
+            {"sampler": 1, "target": {"node": 2, "path": "rotation"}},
+        ],
+    }]
+    anim_doc["buffers"] = [{"byteLength": len(anim_blob)}]
+    write_glb(OUT_ANIM, anim_doc, anim_blob)
 
 
 if __name__ == "__main__":
