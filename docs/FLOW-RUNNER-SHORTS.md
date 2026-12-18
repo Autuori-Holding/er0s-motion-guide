@@ -21,7 +21,7 @@ er0s-motion-guide \
 - `--renderer cpu` forza il rasterizzatore CPU: nessuna GPU richiesta, funziona anche in container o su server senza display.
 - `--out <file>` scrive l'MP4 finale. La durata esce da `duration_s` (30 s = 900 fotogrammi a 30 fps).
 
-Se il binario non è in `PATH`, usa il percorso assoluto dell'installazione (per esempio `~/.local/er0s-motion-guide/bin/er0s-motion-guide`). Per l'esempio qui sotto servono solo il binario e `ffmpeg`; se il copione usa `assets[]`, lancia il comando dalla cartella del progetto che contiene `assets/`.
+Se il binario non è in `PATH`, usa il percorso assoluto dell'installazione (per esempio `~/.local/er0s-motion-guide/er0s-motion-guide`). Per l'esempio qui sotto servono solo il binario e `ffmpeg`; se il copione usa `assets[]`, lancia il comando dalla cartella del progetto che contiene `assets/`.
 
 ## Cosa mette il flow-runner nel JSON
 
