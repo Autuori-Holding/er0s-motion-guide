@@ -64,6 +64,7 @@ pub(crate) fn run() -> Result<(), String> {
         (None::<String>, None::<u32>, None::<u32>, None::<u32>);
     let (mut pass, mut out, mut info, mut list, mut check) =
         ("shaded".to_string(), None::<String>, false, false, false);
+    let mut mcp_http_port: Option<u16> = None;
     let mut renderer = "auto".to_string();
     let mut newname = None::<String>;
     let mut assets = false;
@@ -207,6 +208,15 @@ pub(crate) fn run() -> Result<(), String> {
             "--describe" => describe = true,
             "--prompt" => prompt_only = true,
             "--mcp" => mcp_mode = true,
+            "--mcp-http" => {
+                let port: u16 = val("--mcp-http")?
+                    .parse()
+                    .map_err(|_| "Bad --mcp-http port")?;
+                if port == 0 {
+                    return Err("--mcp-http port must be 1..=65535".into());
+                }
+                mcp_http_port = Some(port);
+            }
             "--compare" => compare = Some(val("--compare")?),
             "--burnin" => burnin = true,
             "--score" => score_flag = true,
@@ -327,6 +337,9 @@ pub(crate) fn run() -> Result<(), String> {
     };
     if mcp_mode {
         return run_mcp(all);
+    }
+    if let Some(port) = mcp_http_port {
+        return run_mcp_http(port, all);
     }
     if let Some(spec_file) = &take_path {
         let text = fs::read_to_string(spec_file)
