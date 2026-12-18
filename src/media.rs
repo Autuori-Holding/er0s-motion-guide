@@ -1,7 +1,8 @@
-//! Media boundary: every ffmpeg/ffprobe process call lives behind this trait
-//! so the encoder can later become a native Rust binding without touching the
-//! CLI, the MCP server or the render pipeline. `FfmpegMedia` is the current
-//! behaviour, copied from `main.rs` unchanged apart from the plumbing.
+//! Media boundary: tool checks, encoder plans, probe encodes and ffmpeg
+//! style/subtitle filter helpers live behind this trait so the encoder can
+//! later become a native Rust binding without touching the CLI, the MCP server
+//! or the render pipeline. `FfmpegMedia` is the current behaviour; ingest,
+//! pack and reproduce pipelines still spawn ffmpeg/ffprobe directly.
 #![allow(dead_code)]
 
 use std::process::{Command, Stdio};
@@ -171,6 +172,16 @@ impl MediaBackend for FfmpegMedia {
             "noir" => Some("eq=saturation=0.25:contrast=1.18,vignette=PI/4".to_string()),
             "pop" => Some("eq=saturation=1.55:contrast=1.08".to_string()),
             "soft" => Some("eq=saturation=0.92:contrast=0.94:gamma=1.08".to_string()),
+            "poster" => Some("elbg=l=8:n=1:seed=7".to_string()),
+            "blueprint" => Some("eq=saturation=0.15:contrast=1.20,negate".to_string()),
+            "cosmic" => Some(
+                "format=rgb24,gblur=sigma=0.45,eq=contrast=1.09:brightness=-0.015:saturation=1.04,format=gbrp,split=3[base][b1][b2];\
+                 [b1]curves=all='0/0 0.30/0.03 0.68/0.66 1/1',gblur=sigma=5[bl1];\
+                 [b2]curves=all='0/0 0.45/0.01 0.85/0.62 1/1',gblur=sigma=20[bl2];\
+                 [base][bl1]blend=all_mode=screen:all_opacity=0.26[x];\
+                 [x][bl2]blend=all_mode=screen:all_opacity=0.18,vignette=PI/7,noise=alls=2:allf=t,unsharp=5:5:0.9,format=rgb24"
+                    .to_string(),
+            ),
             _ => None,
         }
     }

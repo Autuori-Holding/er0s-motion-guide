@@ -177,9 +177,16 @@ pub struct Gpu {
     queue: wgpu::Queue,
     sky: wgpu::RenderPipeline,
     surface: wgpu::RenderPipeline,
-    color: wgpu::Texture,
+    overlay: wgpu::RenderPipeline,
+    ov: Chunk,
+    ov_cap: usize,
     color_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
+    out: wgpu::Texture,
+    out_view: wgpu::TextureView,
+    post: wgpu::RenderPipeline,
+    post_bg: wgpu::BindGroup,
+    u_post: wgpu::Buffer,
     staging: Vec<wgpu::Buffer>,
     u_main: wgpu::Buffer,
     u_shadow: wgpu::Buffer,
@@ -332,7 +339,7 @@ impl Gpu {
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
                 format: DEPTH,
-                depth_write_enabled: Some(false),
+                depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Always),
                 stencil: wgpu::StencilState::default(),
                 bias: wgpu::DepthBiasState::default(),
@@ -371,6 +378,35 @@ impl Gpu {
             cache: None,
         });
 
+        // Emissive overlay: same shading as surfaces, but always in front (sun core, black hole).
+        let overlay = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("overlay"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_draw"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_surface"),
+                compilation_options: Default::default(),
+                targets: &[Some(COLOR.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let size = wgpu::Extent3d {
             width: width as u32,
             height: height as u32,
@@ -383,7 +419,9 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: COLOR,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
@@ -394,11 +432,24 @@ impl Gpu {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        // The post pass samples the scene colour, so it needs its own target.
+        let out = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("post"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: COLOR,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let out_view = out.create_view(&wgpu::TextureViewDescriptor::default());
         let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
 
         // Texture-to-buffer copies need rows aligned to 256 bytes; the padding is removed on readback.
@@ -532,6 +583,75 @@ impl Gpu {
             None
         };
 
+        // Internal post pass: threshold bloom plus depth fog, sampled from the scene target.
+        let post_shader = device.create_shader_module(wgpu::include_wgsl!("post.wgsl"));
+        let post = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("post"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &post_shader,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &post_shader,
+                entry_point: Some("fs"),
+                compilation_options: Default::default(),
+                targets: &[Some(COLOR.into())],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let post_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("post"),
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let u_post = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post"),
+            size: 64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("post"),
+            layout: &post.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&color_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(&post_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: u_post.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&depth_view),
+                },
+            ],
+        });
+
+        let ov_cap = 65_536usize;
+        let ov = new_chunk(
+            &device,
+            &overlay,
+            &u_main,
+            &u_shadow,
+            None,
+            ov_cap * 48,
+            ov_cap * 8,
+        );
+
         let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: None,
             layout: &sky.get_bind_group_layout(0),
@@ -547,9 +667,16 @@ impl Gpu {
             queue,
             sky,
             surface,
-            color,
+            overlay,
+            ov,
+            ov_cap,
             color_view,
             depth_view,
+            out,
+            out_view,
+            post,
+            post_bg,
+            u_post,
             staging,
             u_main,
             u_shadow,
@@ -646,6 +773,28 @@ impl Gpu {
             self.queue
                 .write_buffer(&c.meta, 0, as_bytes(&self.meta_scratch));
             counts.push((part.len() * 3) as u32);
+        }
+        // Emissive overlay faces go to their own buffer and draw last, ignoring depth.
+        let ov_faces: Vec<&Face> = faces
+            .iter()
+            .filter(|f| f.group == crate::scene::OVERLAY)
+            .collect();
+        let ov_n = ov_faces.len().min(self.ov_cap);
+        if ov_n > 0 {
+            self.tri_scratch.clear();
+            self.meta_scratch.clear();
+            for f in ov_faces.iter().take(ov_n) {
+                for p in [f.a, f.b, f.c] {
+                    self.tri_scratch
+                        .extend_from_slice(&[p.x as f32, p.y as f32, p.z as f32, 0.0]);
+                }
+                self.meta_scratch.push(f.col);
+                self.meta_scratch.push(f.group);
+            }
+            self.queue
+                .write_buffer(&self.ov.tris, 0, as_bytes(&self.tri_scratch));
+            self.queue
+                .write_buffer(&self.ov.meta, 0, as_bytes(&self.meta_scratch));
         }
         self.queue
             .write_buffer(&self.u_main, 0, &pack_uniform(cam, false));
@@ -753,10 +902,37 @@ impl Gpu {
                     pass.draw(0..verts, 0..1);
                 }
             }
+            if ov_n > 0 {
+                pass.set_pipeline(&self.overlay);
+                pass.set_bind_group(0, &self.ov.main_bg, &[]);
+                pass.draw(0..(ov_n * 3) as u32, 0..1);
+            }
+        }
+        // Fullscreen post pass: bloom on the scene colour, fog from the depth buffer.
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("post"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.out_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                occlusion_query_set: None,
+                timestamp_writes: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&self.post);
+            pass.set_bind_group(0, &self.post_bg, &[]);
+            pass.draw(0..3, 0..1);
         }
         enc.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
-                texture: &self.color,
+                texture: &self.out,
                 mip_level: 0,
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
@@ -785,6 +961,31 @@ impl Gpu {
             });
         self.pending.push_back(Pending { slot, rx });
         Ok(())
+    }
+
+    /// Configure the internal post pass. Zero disables both effects.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_post(
+        &mut self,
+        bloom: f64,
+        threshold: f64,
+        radius: f64,
+        fog: f64,
+        fog_color: [f64; 3],
+        fog_power: f64,
+        shafts: f64,
+        film_grade: f64,
+    ) {
+        let _ = (fog_color, fog_power);
+        let mut data = Vec::with_capacity(32);
+        for x in [threshold, bloom, radius, fog] {
+            data.extend_from_slice(&(x as f32).to_ne_bytes());
+        }
+        // p1: shaft strength, sun screen position (x, y), filmic grade.
+        for x in [shafts, 0.70, 0.16, film_grade] {
+            data.extend_from_slice(&(x as f32).to_ne_bytes());
+        }
+        self.queue.write_buffer(&self.u_post, 0, &data);
     }
 
     /// Read back every frame still in flight, in order.

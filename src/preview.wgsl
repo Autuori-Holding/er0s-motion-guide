@@ -74,6 +74,10 @@ fn vs_draw(@builtin(vertex_index) vi_all: u32) -> VOut {
         }
     } else {
         o.pos = project(p);
+        // Emissive overlay writes a near depth, so post fog treats it as in front.
+        if m.y == 14u {
+            o.pos.z = o.pos.w * 0.9999;
+        }
         o.rgb = paint(m.x);
         if m.x < 0x1000000u {
             o.rgb = o.rgb * (0.52 + 0.14 * n.y + 0.47 * max(0.0, dot(n, u.light.xyz))) + vec3<f32>(3.0, 5.0, 8.0);

@@ -1,6 +1,6 @@
 use crate::anim::{Ease, Key, Prop, Track};
-use crate::animation::{carry_pose, sample, walk_pose, Clip};
-use crate::character::{draw as draw_character, CharacterSpec};
+use crate::animation::{Clip, carry_pose, sample, walk_pose};
+use crate::character::{CharacterSpec, draw as draw_character};
 use crate::film::{Beat, Film, Shot};
 use crate::math::*;
 use crate::scene::*;
@@ -12,14 +12,33 @@ use crate::scene::*;
 
 fn buildings(s: &mut Scene) {
     s.group = SET;
-    s.cuboid(Frame::default(), v(0.0, -0.1, 0.0), v(70.0, 0.2, 52.0), 0x8f8a7c);
+    s.cuboid(
+        Frame::default(),
+        v(0.0, -0.1, 0.0),
+        v(70.0, 0.2, 52.0),
+        0x8f8a7c,
+    );
     // South street with centre dashes.
-    s.cuboid(Frame::default(), v(0.0, 0.01, 6.7), v(44.0, 0.02, 3.0), 0x55565e);
+    s.cuboid(
+        Frame::default(),
+        v(0.0, 0.01, 6.7),
+        v(44.0, 0.02, 3.0),
+        0x55565e,
+    );
     for i in -9..=9 {
-        s.cuboid(Frame::default(), v(i as f64 * 2.0, 0.03, 6.7), v(0.9, 0.02, 0.16), 0xd8c26a);
+        s.cuboid(
+            Frame::default(),
+            v(i as f64 * 2.0, 0.03, 6.7),
+            v(0.9, 0.02, 0.16),
+            0xd8c26a,
+        );
     }
     // Stepped circular plaza.
-    for (r, y, col) in [(3.4f64, 0.0f64, 0x9aa0a8u32), (2.9, 0.12, 0x848b94), (2.4, 0.24, 0x9aa0a8)] {
+    for (r, y, col) in [
+        (3.4f64, 0.0f64, 0x9aa0a8u32),
+        (2.9, 0.12, 0x848b94),
+        (2.4, 0.24, 0x9aa0a8),
+    ] {
         s.tube(v(0.0, y, 0.0), v(0.0, y + 0.12, 0.0), r, r, col, 28, 1.0);
     }
     // Paving ring tiles.
@@ -54,16 +73,41 @@ fn buildings(s: &mut Scene) {
                 for wx in [-0.8f64, 0.0, 0.8] {
                     let lit = (gx * 31 + gz * 17 + row * 7 + (wx * 10.0) as i32).rem_euclid(3) == 0;
                     let wcol = if lit { 0xffd9a0 } else { 0x2c3844 };
-                    s.cuboid(Frame::default(), v(cx + wx, wy, cz + 1.32), v(0.52, 0.68, 0.06), wcol);
-                    s.cuboid(Frame::default(), v(cx + 1.32, wy, cz + wx), v(0.06, 0.68, 0.52), wcol);
+                    s.cuboid(
+                        Frame::default(),
+                        v(cx + wx, wy, cz + 1.32),
+                        v(0.52, 0.68, 0.06),
+                        wcol,
+                    );
+                    s.cuboid(
+                        Frame::default(),
+                        v(cx + 1.32, wy, cz + wx),
+                        v(0.06, 0.68, 0.52),
+                        wcol,
+                    );
                 }
                 wy += 1.1;
                 row += 1;
             }
             // Occasional rooftop tank.
             if (gx * 11 + gz * 7).rem_euclid(4) == 0 {
-                s.tube(v(cx - 0.7, h, cz - 0.7), v(cx - 0.7, h + 0.9, cz - 0.7), 0.5, 0.5, 0x7a5b3d, 10, 1.0);
-                s.ball(Frame::default(), v(cx - 0.7, h + 1.0, cz - 0.7), v(0.52, 0.28, 0.52), 0x5d4630, Basis::default(), 8);
+                s.tube(
+                    v(cx - 0.7, h, cz - 0.7),
+                    v(cx - 0.7, h + 0.9, cz - 0.7),
+                    0.5,
+                    0.5,
+                    0x7a5b3d,
+                    10,
+                    1.0,
+                );
+                s.ball(
+                    Frame::default(),
+                    v(cx - 0.7, h + 1.0, cz - 0.7),
+                    v(0.52, 0.28, 0.52),
+                    0x5d4630,
+                    Basis::default(),
+                    8,
+                );
             }
         }
     }
@@ -72,16 +116,51 @@ fn buildings(s: &mut Scene) {
     for (k, a) in [0.2f64, 1.1, 2.0, 2.9, 3.8, 4.7, 5.6].iter().enumerate() {
         let (x, z) = (5.3 * a.sin(), 5.3 * a.cos());
         s.tube(v(x, 0.0, z), v(x, 1.35, z), 0.09, 0.07, 0x6b4a2f, 8, 1.0);
-        s.ball(Frame::default(), v(x, 1.95, z), v(0.62, 0.55, 0.62), greens[k % 3], Basis::default(), 10);
-        s.ball(Frame::default().at(v(x - 0.35, 1.6, z + 0.12), Basis::default()), v(0.0, 0.0, 0.0), v(0.45, 0.4, 0.45), greens[(k + 1) % 3], Basis::default(), 8);
-        s.ball(Frame::default().at(v(x + 0.38, 1.72, z - 0.18), Basis::default()), v(0.0, 0.0, 0.0), v(0.4, 0.36, 0.4), greens[(k + 2) % 3], Basis::default(), 8);
+        s.ball(
+            Frame::default(),
+            v(x, 1.95, z),
+            v(0.62, 0.55, 0.62),
+            greens[k % 3],
+            Basis::default(),
+            10,
+        );
+        s.ball(
+            Frame::default().at(v(x - 0.35, 1.6, z + 0.12), Basis::default()),
+            v(0.0, 0.0, 0.0),
+            v(0.45, 0.4, 0.45),
+            greens[(k + 1) % 3],
+            Basis::default(),
+            8,
+        );
+        s.ball(
+            Frame::default().at(v(x + 0.38, 1.72, z - 0.18), Basis::default()),
+            v(0.0, 0.0, 0.0),
+            v(0.4, 0.36, 0.4),
+            greens[(k + 2) % 3],
+            Basis::default(),
+            8,
+        );
     }
     // Lamps.
     for a in [0.5f64, 1.5, 2.5, 3.5, 4.5, 5.5] {
         let (x, z) = (4.6 * a.sin(), 4.6 * a.cos());
         s.tube(v(x, 0.0, z), v(x, 2.6, z), 0.05, 0.04, 0x2e2a33, 6, 1.0);
-        s.ball(Frame::default(), v(x, 2.72, z), v(0.15, 0.15, 0.15), 0xffe2a8, Basis::default(), 8);
-        s.ball(Frame::default(), v(x, 2.86, z), v(0.2, 0.1, 0.2), 0x2e2a33, Basis::default(), 8);
+        s.ball(
+            Frame::default(),
+            v(x, 2.72, z),
+            v(0.15, 0.15, 0.15),
+            0xffe2a8,
+            Basis::default(),
+            8,
+        );
+        s.ball(
+            Frame::default(),
+            v(x, 2.86, z),
+            v(0.2, 0.1, 0.2),
+            0x2e2a33,
+            Basis::default(),
+            8,
+        );
     }
 }
 
@@ -89,7 +168,12 @@ fn bench(s: &mut Scene, x: f64, z: f64, yaw: f64) {
     let f = Frame::default().at(v(x, 0.0, z), ry(yaw));
     s.group = SET;
     s.cuboid(f, v(0.0, 0.45, 0.0), v(1.6, 0.09, 0.45), 0x8a6f4d);
-    s.cuboid(f.at(v(0.0, 0.78, -0.24), rx(-0.12)), v(0.0, 0.0, 0.0), v(1.6, 0.5, 0.07), 0x77593d);
+    s.cuboid(
+        f.at(v(0.0, 0.78, -0.24), rx(-0.12)),
+        v(0.0, 0.0, 0.0),
+        v(1.6, 0.5, 0.07),
+        0x77593d,
+    );
     s.cuboid(f, v(-0.65, 0.22, 0.0), v(0.09, 0.44, 0.4), 0x2e2a33);
     s.cuboid(f, v(0.65, 0.22, 0.0), v(0.09, 0.44, 0.4), 0x2e2a33);
 }
@@ -98,7 +182,12 @@ fn stall(s: &mut Scene, x: f64, z: f64, yaw: f64) {
     let f = Frame::default().at(v(x, 0.0, z), ry(yaw));
     s.group = SET;
     s.cuboid(f, v(0.0, 0.45, 0.0), v(1.8, 0.9, 0.8), 0x9a7a52);
-    for (px, pz) in [(-0.85f64, -0.35f64), (0.85, -0.35), (-0.85, 0.35), (0.85, 0.35)] {
+    for (px, pz) in [
+        (-0.85f64, -0.35f64),
+        (0.85, -0.35),
+        (-0.85, 0.35),
+        (0.85, 0.35),
+    ] {
         let a = f.apply(v(px, 0.0, pz));
         let b = f.apply(v(px, 2.2, pz));
         s.tube(a, b, 0.045, 0.045, 0x5d4630, 6, 1.0);
@@ -109,7 +198,14 @@ fn stall(s: &mut Scene, x: f64, z: f64, yaw: f64) {
     }
     for (k, fx) in [-0.6f64, -0.2, 0.2, 0.6].iter().enumerate() {
         let col = [0xe75a27u32, 0xf2b33d, 0x7ac74f, 0xc74b2e][k % 4];
-        s.ball(f, v(*fx, 0.98, 0.18), v(0.09, 0.09, 0.09), col, Basis::default(), 8);
+        s.ball(
+            f,
+            v(*fx, 0.98, 0.18),
+            v(0.09, 0.09, 0.09),
+            col,
+            Basis::default(),
+            8,
+        );
     }
 }
 
@@ -215,8 +311,21 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     stall(s, 3.6, 4.4, (3.6f64).atan2(4.4) + PI);
     stall(s, -3.8, -3.4, (-3.8f64).atan2(-3.4) + PI);
     s.group = SET;
-    s.cuboid(Frame::default(), v(0.0, 0.71, 0.0), v(1.4, 0.7, 1.4), 0x8a8f98);
-    s.tube(v(0.0, 1.06, 0.0), v(0.0, 1.45, 0.0), 0.05, 0.05, 0x2e2a33, 6, 1.0);
+    s.cuboid(
+        Frame::default(),
+        v(0.0, 0.71, 0.0),
+        v(1.4, 0.7, 1.4),
+        0x8a8f98,
+    );
+    s.tube(
+        v(0.0, 1.06, 0.0),
+        v(0.0, 1.45, 0.0),
+        0.05,
+        0.05,
+        0x2e2a33,
+        6,
+        1.0,
+    );
     if s.empty {
         return;
     }
@@ -232,7 +341,11 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
         let col = if k % 2 == 0 { 0xffd9a0 } else { 0xe75a27 };
         s.ball(
             Frame::default(),
-            v(0.88 * a.sin(), 1.62 + 0.10 * (ts * 2.0 + k as f64).sin(), 0.88 * a.cos()),
+            v(
+                0.88 * a.sin(),
+                1.62 + 0.10 * (ts * 2.0 + k as f64).sin(),
+                0.88 * a.cos(),
+            ),
             v(0.06, 0.06, 0.06),
             col,
             Basis::default(),
@@ -249,8 +362,23 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     s.prop(&drone, ts);
     let dpos = drone_track().looped(ts).pos;
     s.group = PROP;
-    s.ball(Frame::default(), dpos + v(0.0, 0.32, 0.0), v(0.09, 0.09, 0.09), 0xfff2b0, Basis::default(), 8);
-    s.tube(dpos + v(0.0, 0.08, 0.0), dpos + v(0.0, 0.26, 0.0), 0.02, 0.02, 0x2e2a33, 4, 1.0);
+    s.ball(
+        Frame::default(),
+        dpos + v(0.0, 0.32, 0.0),
+        v(0.09, 0.09, 0.09),
+        0xfff2b0,
+        Basis::default(),
+        8,
+    );
+    s.tube(
+        dpos + v(0.0, 0.08, 0.0),
+        dpos + v(0.0, 0.26, 0.0),
+        0.02,
+        0.02,
+        0x2e2a33,
+        4,
+        1.0,
+    );
     s.mesh(
         Frame::default(),
         "assets/flange.obj",
@@ -335,9 +463,9 @@ pub fn film() -> Film {
     Film {
         fps: 24,
         shots: vec![
-            Shot { name: "Wide", length: 72, stage },
-            Shot { name: "Track", length: 72, stage },
-            Shot { name: "Orbit", length: 48, stage },
+            Shot::new("Wide", 72, stage),
+            Shot::new("Track", 72, stage),
+            Shot::new("Orbit", 48, stage),
         ],
     }
 }
