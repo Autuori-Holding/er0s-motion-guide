@@ -247,6 +247,21 @@ fn chair(s: &mut Scene, x: f64, z: f64, yaw: f64) {
     }
 }
 
+/// Built-in props that an `ActionRef.target` can name.
+pub fn cup_props() -> [(&'static str, V, u32); 2] {
+    [
+        ("marco_cup", v(-0.34, TABLE_TOP, 0.32), 0xc74b2e),
+        ("luca_cup", v(0.40, TABLE_TOP, 0.16), 0x2e6fc7),
+    ]
+}
+
+pub fn cup_rest(name: &str) -> Option<V> {
+    cup_props()
+        .into_iter()
+        .find(|(n, _, _)| *n == name)
+        .map(|(_, pos, _)| pos)
+}
+
 fn cup(s: &mut Scene, pos: V, col: u32) {
     s.group = PROP;
     s.tube(
@@ -774,6 +789,40 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
                 pose.head_pitch *= 1.0 - 0.15 * wide;
             }
         }
+        // Interaction IK: reach/drink with a named prop target solves the
+        // right arm toward the cup or the lips before drawing the character.
+        if let Some(act) = active {
+            if matches!(act.clip, "reach" | "drink") {
+                if let Some(rest) = act.target.and_then(cup_rest) {
+                    let body_root = root + v(0.0, pose.bob, 0.0);
+                    let base_sk = crate::skeleton::Skeleton::compute(
+                        body_root,
+                        yaw,
+                        spec.height,
+                        spec.build,
+                        pose.pelvis_h_frac,
+                        &pose.joints,
+                    );
+                    let target = if act.clip == "drink" {
+                        base_sk.head + forward * 0.16 + v(0.0, -0.02, 0.0)
+                    } else {
+                        rest + v(0.0, 0.06, 0.0)
+                    };
+                    let (p, r, e) = crate::skeleton::solve_right_arm_ik(
+                        body_root,
+                        yaw,
+                        spec.height,
+                        spec.build,
+                        pose.pelvis_h_frac,
+                        &pose.joints,
+                        target,
+                    );
+                    pose.joints.shoulder_r_pitch = p;
+                    pose.joints.shoulder_r_roll = r;
+                    pose.joints.elbow_r = e;
+                }
+            }
+        }
         let skel = draw_character(s, &spec, root, yaw, &pose, abs_s);
         actor_points[i] = Some(ActorPoint {
             hand_r: skel.hand_r,
@@ -783,10 +832,7 @@ pub fn stage(s: &mut Scene, t: &mut Beat) {
     }
     // Cups on the table; an active action's `target` moves the named prop to
     // the actor's hand (reach) or lips (drink).
-    for (name, rest, col) in [
-        ("marco_cup", v(-0.34, TABLE_TOP, 0.32), 0xc74b2e),
-        ("luca_cup", v(0.40, TABLE_TOP, 0.16), 0x2e6fc7),
-    ] {
+    for (name, rest, col) in cup_props() {
         let mut pos = rest;
         let mut chosen: Option<(u8, f64, ActiveAction, Option<ActorPoint>)> = None;
         for (i, c) in doc.characters.iter().enumerate() {
@@ -1175,5 +1221,91 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn interaction_ik_reaches_cup_and_drink_mouth() {
+        use crate::skeleton::{JointAngles, Skeleton, solve_right_arm_ik};
+        let spec = spec_for("luca");
+        let (root, yaw, _) = seat(1, spec.species);
+        let mut pose = pose_for("reach", 2.0, speeds(1), true);
+        let body_root = root + v(0.0, pose.bob, 0.0);
+        let base = Skeleton::compute(
+            body_root,
+            yaw,
+            spec.height,
+            spec.build,
+            pose.pelvis_h_frac,
+            &pose.joints,
+        );
+        let rest = cup_rest("marco_cup").unwrap();
+        let target = rest + v(0.0, 0.06, 0.0);
+        let before = (base.hand_r - target).len();
+        let (p, r, e) = solve_right_arm_ik(
+            body_root,
+            yaw,
+            spec.height,
+            spec.build,
+            pose.pelvis_h_frac,
+            &pose.joints,
+            target,
+        );
+        pose.joints.shoulder_r_pitch = p;
+        pose.joints.shoulder_r_roll = r;
+        pose.joints.elbow_r = e;
+        let reached = Skeleton::compute(
+            body_root,
+            yaw,
+            spec.height,
+            spec.build,
+            pose.pelvis_h_frac,
+            &pose.joints,
+        );
+        let after = (reached.hand_r - target).len();
+        let shoulder_dist = (base.shoulder_r - target).len();
+        let arm_len = spec.height * 0.325;
+        let residual = (shoulder_dist - arm_len).max(0.0);
+        assert!(
+            after <= residual + 0.03 && after <= before + 1e-6,
+            "IK should reach the limb limit toward cup: {before:.3} -> {after:.3}, limit {residual:.3}"
+        );
+        // Drink target at the character's own mouth is reachable to centimetres.
+        let mut drink = pose_for("drink", 0.5, speeds(1), true);
+        let base = Skeleton::compute(
+            root,
+            yaw,
+            spec.height,
+            spec.build,
+            drink.pelvis_h_frac,
+            &drink.joints,
+        );
+        let forward = v(yaw.sin(), 0.0, yaw.cos());
+        let mouth = base.head + forward * 0.16 + v(0.0, -0.02, 0.0);
+        let (p, r, e) = solve_right_arm_ik(
+            root,
+            yaw,
+            spec.height,
+            spec.build,
+            drink.pelvis_h_frac,
+            &drink.joints,
+            mouth,
+        );
+        drink.joints.shoulder_r_pitch = p;
+        drink.joints.shoulder_r_roll = r;
+        drink.joints.elbow_r = e;
+        let sk = Skeleton::compute(
+            root,
+            yaw,
+            spec.height,
+            spec.build,
+            drink.pelvis_h_frac,
+            &drink.joints,
+        );
+        assert!(
+            (sk.hand_r - mouth).len() < 0.03,
+            "drink hand too far from mouth: {:.3}",
+            (sk.hand_r - mouth).len()
+        );
+        let _ = JointAngles::default();
     }
 }

@@ -170,6 +170,106 @@ impl Skeleton {
     }
 }
 
+/// Solve the right arm so the hand reaches `target` as closely as the limb
+/// allows. Deterministic coordinate descent from the current pose and an
+/// analytic two-link seed; returns `(shoulder_r_pitch, shoulder_r_roll, elbow_r)`.
+/// The shoulder is fixed by the spine/root; targets outside reach get the
+/// closest finite pose instead of NaN or a snap.
+pub fn solve_right_arm_ik(
+    root: V,
+    yaw: f64,
+    height: f64,
+    build: f64,
+    pelvis_h_frac: f64,
+    joints: &JointAngles,
+    target: V,
+) -> (f64, f64, f64) {
+    let sk = Skeleton::compute(root, yaw, height, build, pelvis_h_frac, joints);
+    let shoulder = sk.shoulder_r;
+    let basis = ry(yaw);
+    let d = target - shoulder;
+    let local = v(d.dot(basis.x), d.dot(basis.y), d.dot(basis.z));
+    let l1 = UPPER_ARM * height;
+    let l2 = FOREARM * height;
+    let hand = |pitch: f64, roll: f64, elbow: f64| -> V {
+        let up = limb_dir(pitch, roll, 1.0);
+        let el = up * l1;
+        let fo = limb_dir(pitch + elbow, roll * 0.5, 1.0);
+        el + fo * l2
+    };
+    let dist2 = |p: f64, r: f64, e: f64| -> f64 {
+        let d = hand(p, r, e) - local;
+        d.dot(d)
+    };
+    let clamp = |p: f64, r: f64, e: f64| -> (f64, f64, f64) {
+        (p.clamp(-2.9, 3.2), r.clamp(-1.25, 1.25), e.clamp(0.0, 2.65))
+    };
+    // Analytic planar seed in the y/z plane, with roll from the lateral offset.
+    let reach = local.len().max(1e-6);
+    let dyz = (local.y * local.y + local.z * local.z).sqrt();
+    let d_eff = reach.clamp((l1 - l2).abs() + 1e-4, l1 + l2 - 1e-4);
+    let cos_e = ((d_eff * d_eff - l1 * l1 - l2 * l2) / (2.0 * l1 * l2)).clamp(-1.0, 1.0);
+    let e_seed = cos_e.acos();
+    let theta = (-local.y).atan2(local.z);
+    let p_seed = theta - (l2 * e_seed.sin()).atan2(l1 + l2 * e_seed.cos());
+    let r_seed = if dyz > 1e-6 {
+        (local.x / reach).clamp(-0.95, 0.95).asin()
+    } else {
+        0.0
+    };
+    let seeds = [
+        (
+            joints.shoulder_r_pitch,
+            joints.shoulder_r_roll,
+            joints.elbow_r,
+        ),
+        (p_seed, r_seed, e_seed),
+        (p_seed, 0.0, e_seed),
+        (0.0, r_seed, 1.2),
+    ];
+    let mut best = (0.0, 0.0, 0.0);
+    let mut best_d2 = f64::INFINITY;
+    for s in seeds {
+        let s = clamp(s.0, s.1, s.2);
+        let d2 = dist2(s.0, s.1, s.2);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best = s;
+        }
+    }
+    let mut step = 0.6;
+    for _ in 0..70 {
+        let (mut p, mut r, mut e) = best;
+        let mut improved = false;
+        for (da, db, dc) in [
+            (step, 0.0, 0.0),
+            (-step, 0.0, 0.0),
+            (0.0, step, 0.0),
+            (0.0, -step, 0.0),
+            (0.0, 0.0, step),
+            (0.0, 0.0, -step),
+        ] {
+            let cand = clamp(p + da, r + db, e + dc);
+            let d2 = dist2(cand.0, cand.1, cand.2);
+            if d2 < best_d2 - 1e-12 {
+                best_d2 = d2;
+                p = cand.0;
+                r = cand.1;
+                e = cand.2;
+                improved = true;
+            }
+        }
+        best = (p, r, e);
+        if !improved {
+            step *= 0.55;
+            if step < 1e-4 {
+                break;
+            }
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -221,5 +321,43 @@ mod tests {
         // Facing +x: the right shoulder sits towards -z of the root.
         assert!(s.shoulder_r.z < 2.0 - 0.1, "{:?}", s.shoulder_r);
         assert!((s.pelvis.x - 1.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn right_arm_ik_reaches_reachable_target_and_clamps_far() {
+        let joints = JointAngles::default();
+        let root = v(0.0, 0.0, 0.0);
+        let target = v(0.38, 1.22, 0.34);
+        let (p, r, e) = solve_right_arm_ik(root, 0.0, 1.7, 1.0, 0.5, &joints, target);
+        let mut hit = joints;
+        hit.shoulder_r_pitch = p;
+        hit.shoulder_r_roll = r;
+        hit.elbow_r = e;
+        let sk = Skeleton::compute(root, 0.0, 1.7, 1.0, 0.5, &hit);
+        let err = (sk.hand_r - target).len();
+        assert!(err < 0.03, "IK hand error {err:.3} at {p:.2},{r:.2},{e:.2}");
+        // Rotated facing: the same local target rotated by yaw must solve too.
+        let yaw = PI / 2.0;
+        let shoulder0 = Skeleton::compute(root, 0.0, 1.7, 1.0, 0.5, &joints).shoulder_r;
+        let shoulder1 = Skeleton::compute(root, yaw, 1.7, 1.0, 0.5, &joints).shoulder_r;
+        let target2 = shoulder1 + ry(yaw).apply(target - shoulder0);
+        let (p2, r2, e2) = solve_right_arm_ik(root, yaw, 1.7, 1.0, 0.5, &joints, target2);
+        let mut hit2 = joints;
+        hit2.shoulder_r_pitch = p2;
+        hit2.shoulder_r_roll = r2;
+        hit2.elbow_r = e2;
+        let sk2 = Skeleton::compute(root, yaw, 1.7, 1.0, 0.5, &hit2);
+        assert!((sk2.hand_r - target2).len() < 0.03);
+        // Unreachable target: finite angles and the hand stretches toward it.
+        let far = v(5.0, 1.0, 9.0);
+        let (pf, rf, ef) = solve_right_arm_ik(root, 0.0, 1.7, 1.0, 0.5, &joints, far);
+        assert!(pf.is_finite() && rf.is_finite() && ef.is_finite());
+        let mut hitf = joints;
+        hitf.shoulder_r_pitch = pf;
+        hitf.shoulder_r_roll = rf;
+        hitf.elbow_r = ef;
+        let skf = Skeleton::compute(root, 0.0, 1.7, 1.0, 0.5, &hitf);
+        let neutral = Skeleton::compute(root, 0.0, 1.7, 1.0, 0.5, &joints);
+        assert!((skf.hand_r - far).len() < (neutral.hand_r - far).len());
     }
 }

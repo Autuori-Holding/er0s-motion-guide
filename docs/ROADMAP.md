@@ -21,6 +21,10 @@
 - **Nebbia volumetrica con scattering reale.** `--fog` esegue un raymarch di 24 passi verso la depth buffer con densita' esponenziale per altezza, fase Henyey-Greenstein verso il sole ed estinzione esponenziale, uguale su CPU (`Raster::volumetric_fog`) e GPU (`src/post.wgsl` con uniform camera dedicata); la depth attachment GPU ora usa `StoreOp::Store` cosi' il post pass la legge davvero.
 - **Prove.** Test CPU 158 e default 162 verdi; fmt e clippy `-D warnings` puliti in entrambe le modalita'; render CPU e GPU di `cafe-sketch --fog 0.5` (320x180) e di `examples/cafe.json --gltf fixtures/triangle.gltf --fog 0.5` (270x480, 1 frame), fotogrammi guardati a vista. Restano aperti texture UV/baseColor/normal/AO, trasparenze, motion blur, DoF e volumi mesh.
 
+## Fatto il 18 dicembre 2026, quarta consegna
+
+- **IK di interazione e contatti.** `skeleton::solve_right_arm_ik` risolve il braccio destro con seed analitico e coordinate descent clamps; `project_film` la usa su `reach`/`drink` con `ActionRef.target` verso la tazza o la bocca prima di disegnare il personaggio, e le tazze seguono mano/labbra. Test: bersaglio raggiungibile < 0,03 m, bersaglio lontano al limite del braccio senza NaN, bocca del drink < 0,03 m; fotogrammi `cafe-sketch` a 10,5 s (braccio teso) e 12,5 s (tazza alla bocca) guardati.
+
 ## Pianificato
 
 - Prova con utenti esterni non Rust e correzione degli attriti raccolti.
