@@ -16,7 +16,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            label: linux-x86_64
+          - os: macos-latest
+            label: macos-arm64
+          - os: macos-13
+            label: macos-x86_64
+          - os: windows-latest
+            label: windows-x86_64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -58,7 +66,7 @@ jobs:
           cp target/release/er0s-motion-guide dist/er0s-motion-guide/
           cp -R assets dist/er0s-motion-guide/
           cp LICENSE dist/er0s-motion-guide/LICENSE-er0s-motion-guide.txt
-          cp README.md docs/INSTALL.md docs/BETA.md dist/er0s-motion-guide/
+          cp README.md docs/INSTALL.md docs/BETA.md docs/LICENSES.md dist/er0s-motion-guide/
           curl -fsSL "https://raw.githubusercontent.com/wrong-nebula/sculta/$SCULTA_VERSION/LICENSE" -o dist/er0s-motion-guide/LICENSE-sculta.txt
       - name: Download Sculta (Windows)
         if: runner.os == 'Windows'
@@ -75,7 +83,7 @@ jobs:
           Copy-Item target/release/er0s-motion-guide.exe dist/er0s-motion-guide/
           Copy-Item assets dist/er0s-motion-guide/assets -Recurse
           Copy-Item LICENSE dist/er0s-motion-guide/LICENSE-er0s-motion-guide.txt
-          Copy-Item -Path @('README.md','docs/INSTALL.md','docs/BETA.md') -Destination dist/er0s-motion-guide/
+          Copy-Item -Path @('README.md','docs/INSTALL.md','docs/BETA.md','docs/LICENSES.md') -Destination dist/er0s-motion-guide/
           Invoke-WebRequest -Uri "https://raw.githubusercontent.com/wrong-nebula/sculta/$env:SCULTA_VERSION/LICENSE" -OutFile dist/er0s-motion-guide/LICENSE-sculta.txt -UseBasicParsing
       - name: Smoke test package
         shell: bash
@@ -105,7 +113,7 @@ jobs:
       - name: Upload package artifact
         uses: actions/upload-artifact@v7
         with:
-          name: package-${{ matrix.os }}
+          name: package-${{ matrix.label }}
           path: |
             er0s-motion-guide-*.tar.gz
             er0s-motion-guide-*.zip

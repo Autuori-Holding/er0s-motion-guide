@@ -2,12 +2,310 @@
 #![allow(unused_imports)]
 
 use crate::*;
-use std::io::Read;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::{TcpListener, TcpStream};
 use std::path::{Component, Path as StdPath, PathBuf};
 use std::process::{ExitStatus, Stdio};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const DEFAULT_MCP_TIMEOUT_S: u64 = 300;
+const MAX_HTTP_BODY: usize = 1024 * 1024;
+const MAX_TOOL_ARG_KEYS: usize = 16;
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Structured call log: stderr always, plus a JSONL file when ER0S_MCP_LOG is set.
+pub(crate) fn mcp_log(event: &str, fields: serde_json::Value) {
+    let mut obj = serde_json::json!({
+        "ts": now_secs(),
+        "event": event,
+        "pid": std::process::id(),
+    });
+    if let (Some(map), Some(extra)) = (obj.as_object_mut(), fields.as_object()) {
+        for (k, v) in extra {
+            map.insert(k.clone(), v.clone());
+        }
+    }
+    let line = obj.to_string();
+    eprintln!("mcp-log: {line}");
+    if let Ok(path) = env::var("ER0S_MCP_LOG") {
+        let path = path.trim();
+        if !path.is_empty() {
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+            {
+                let _ = writeln!(f, "{line}");
+            }
+        }
+    }
+}
+
+fn arg_keys(args: &serde_json::Value) -> Vec<String> {
+    args.as_object()
+        .map(|m| m.keys().take(MAX_TOOL_ARG_KEYS).cloned().collect())
+        .unwrap_or_default()
+}
+
+fn docs_resource(uri: &str) -> Option<(&'static str, &'static str)> {
+    match uri {
+        "er0s://docs/shorts-soglia-9" => {
+            Some(("text/markdown", include_str!("../docs/SHORTS-SOGLIA-9.md")))
+        }
+        "er0s://docs/mcp-integrations" => {
+            Some(("text/markdown", include_str!("../docs/MCP-INTEGRATIONS.md")))
+        }
+        "er0s://docs/licenses" => Some(("text/markdown", include_str!("../docs/LICENSES.md"))),
+        _ => None,
+    }
+}
+
+fn mcp_resources(all: &FilmList) -> serde_json::Value {
+    use serde_json::json;
+    let mut rows = Vec::new();
+    for (name, _) in all {
+        rows.push(json!({
+            "uri": format!("er0s://film/{name}/facts"),
+            "name": format!("{name} scene facts"),
+            "description": "Shot-by-shot camera, lens and QA facts as JSON",
+            "mimeType": "application/json"
+        }));
+    }
+    for (uri, name) in [
+        ("er0s://docs/shorts-soglia-9", "Shorts soglia 9 template"),
+        ("er0s://docs/mcp-integrations", "MCP integrations guide"),
+        ("er0s://docs/licenses", "Licence and provenance audit"),
+    ] {
+        rows.push(json!({
+            "uri": uri,
+            "name": name,
+            "mimeType": "text/markdown"
+        }));
+    }
+    json!({"resources": rows})
+}
+
+fn mcp_read_resource(uri: &str, all: &FilmList) -> Result<serde_json::Value, String> {
+    use serde_json::json;
+    if let Some(rest) = uri.strip_prefix("er0s://film/") {
+        if let Some(name) = rest.strip_suffix("/facts") {
+            let film = find_film(all, name)?;
+            let facts = shot_facts(film, &render::Format::LANDSCAPE)?;
+            let text = facts_json(name, film, &facts, "none");
+            return Ok(
+                json!({"contents": [{"uri": uri, "mimeType": "application/json", "text": text}]}),
+            );
+        }
+    }
+    if let Some((mime, text)) = docs_resource(uri) {
+        return Ok(json!({"contents": [{"uri": uri, "mimeType": mime, "text": text}]}));
+    }
+    Err(format!("unknown resource '{uri}'"))
+}
+
+fn token_matches(provided: &str, expected: &str) -> bool {
+    if expected.is_empty() {
+        return false;
+    }
+    let a = provided.as_bytes();
+    let b = expected.as_bytes();
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    diff == 0
+}
+
+fn bearer_token(auth: Option<&str>) -> Option<&str> {
+    let (scheme, token) = auth?.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    let token = token.trim();
+    if token.is_empty() { None } else { Some(token) }
+}
+
+/// Pure HTTP request dispatcher used by the gateway and unit tests.
+pub(crate) fn mcp_http_dispatch(
+    method: &str,
+    path: &str,
+    authorization: Option<&str>,
+    body: &[u8],
+    expected_token: &str,
+    all: &FilmList,
+) -> (u16, &'static str, Vec<u8>) {
+    let path = path.split_once('?').map(|x| x.0).unwrap_or(path);
+    if path != "/mcp" {
+        return (404, "text/plain", b"not found".to_vec());
+    }
+    if method != "POST" {
+        return (
+            405,
+            "text/plain",
+            b"method not allowed (POST /mcp)".to_vec(),
+        );
+    }
+    let Some(token) = bearer_token(authorization) else {
+        return (401, "text/plain", b"missing Bearer token".to_vec());
+    };
+    if !token_matches(token, expected_token) {
+        return (401, "text/plain", b"invalid Bearer token".to_vec());
+    }
+    if body.len() > MAX_HTTP_BODY {
+        return (413, "text/plain", b"request body too large".to_vec());
+    }
+    let req: serde_json::Value = match serde_json::from_slice(body) {
+        Ok(v) => v,
+        Err(e) => {
+            let err = serde_json::json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": {"code": -32700, "message": format!("parse error: {e}")}
+            });
+            return (400, "application/json", err.to_string().into_bytes());
+        }
+    };
+    if let Some(batch) = req.as_array() {
+        let mut responses = Vec::new();
+        for item in batch {
+            if let Some(resp) = mcp_handle(item, all) {
+                responses.push(resp);
+            }
+        }
+        if responses.is_empty() {
+            return (202, "application/json", Vec::new());
+        }
+        return (
+            200,
+            "application/json",
+            serde_json::Value::Array(responses).to_string().into_bytes(),
+        );
+    }
+    match mcp_handle(&req, all) {
+        Some(resp) => (200, "application/json", resp.to_string().into_bytes()),
+        None => (202, "application/json", Vec::new()),
+    }
+}
+
+/// Streamable HTTP gateway: POST /mcp, Bearer token from ER0S_MCP_HTTP_TOKEN,
+/// loopback only, bounded bodies, structured call logging.
+pub(crate) fn run_mcp_http(port: u16, all: Vec<(&'static str, film::Film)>) -> Result<(), String> {
+    let token = env::var("ER0S_MCP_HTTP_TOKEN").unwrap_or_default();
+    if token.len() < 16 {
+        return Err(
+            "ER0S_MCP_HTTP_TOKEN must be set (at least 16 characters) before --mcp-http".into(),
+        );
+    }
+    let listener =
+        TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("mcp-http port {port}: {e}"))?;
+    eprintln!("mcp-http: http://127.0.0.1:{port}/mcp (POST, Bearer token required, loopback only)");
+    mcp_log(
+        "http_start",
+        serde_json::json!({"port": port, "bind": "127.0.0.1"}),
+    );
+    for stream in listener.incoming() {
+        match stream {
+            Ok(mut stream) => {
+                if let Err(e) = handle_mcp_http(&mut stream, &token, &all) {
+                    eprintln!("mcp-http: {e}");
+                }
+            }
+            Err(e) => eprintln!("mcp-http: {e}"),
+        }
+    }
+    Ok(())
+}
+
+fn handle_mcp_http(stream: &mut TcpStream, token: &str, all: &FilmList) -> Result<(), String> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(10)));
+    let mut line = String::new();
+    let mut body = Vec::new();
+    let mut authorization: Option<String> = None;
+    {
+        let mut r = BufReader::new(&*stream);
+        r.read_line(&mut line).map_err(|e| e.to_string())?;
+        let mut content_length = 0usize;
+        loop {
+            let mut head = String::new();
+            let n = r.read_line(&mut head).map_err(|e| e.to_string())?;
+            if n == 0 || head == "\r\n" || head == "\n" {
+                break;
+            }
+            if let Some((k, v)) = head.split_once(':') {
+                let k = k.trim();
+                if k.eq_ignore_ascii_case("content-length") {
+                    content_length = v.trim().parse().unwrap_or(0);
+                } else if k.eq_ignore_ascii_case("authorization") {
+                    authorization = Some(v.trim().to_string());
+                }
+            }
+        }
+        if content_length > MAX_HTTP_BODY {
+            let head =
+                "HTTP/1.1 413 Payload Too Large\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+            let _ = stream.write_all(head.as_bytes());
+            mcp_log(
+                "http",
+                serde_json::json!({"method": "POST", "path": "/mcp", "status": 413}),
+            );
+            return Ok(());
+        }
+        if content_length > 0 {
+            body.resize(content_length, 0);
+            r.read_exact(&mut body).map_err(|e| e.to_string())?;
+        }
+    }
+    let mut parts = line.split_whitespace();
+    let method = parts.next().unwrap_or("");
+    let target = parts.next().unwrap_or("/");
+    let started = Instant::now();
+    let (status, mime, out) =
+        mcp_http_dispatch(method, target, authorization.as_deref(), &body, token, all);
+    let reason = match status {
+        200 => "OK",
+        202 => "Accepted",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        413 => "Payload Too Large",
+        _ => "Error",
+    };
+    let mut head = format!(
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {mime}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n",
+        out.len()
+    );
+    if status == 401 {
+        head.push_str("WWW-Authenticate: Bearer realm=\"er0s-mcp\"\r\n");
+    }
+    head.push_str("\r\n");
+    stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.write_all(&out))
+        .and_then(|_| stream.flush())
+        .map_err(|e| e.to_string())?;
+    mcp_log(
+        "http",
+        serde_json::json!({
+            "method": method,
+            "path": target,
+            "status": status,
+            "bytes": out.len(),
+            "ms": started.elapsed().as_millis() as u64,
+        }),
+    );
+    Ok(())
+}
 
 fn write_allowed() -> bool {
     matches!(
@@ -585,10 +883,37 @@ pub(crate) fn mcp_handle(req: &serde_json::Value, all: &FilmList) -> Option<serd
                 .pointer("/params/protocolVersion")
                 .and_then(|v| v.as_str())
                 .unwrap_or("2025-11-25");
-            json!({"protocolVersion": pv, "capabilities": {"tools": {}}, "serverInfo": {"name": "er0s-motion-guide-mcp", "version": env!("CARGO_PKG_VERSION")}})
+            json!({
+                "protocolVersion": pv,
+                "capabilities": {"tools": {}, "resources": {}, "logging": {}},
+                "serverInfo": {"name": "er0s-motion-guide-mcp", "version": env!("CARGO_PKG_VERSION")}
+            })
         }
         "ping" => json!({}),
+        "logging/setLevel" => json!({}),
         "tools/list" => mcp_tools(),
+        "resources/list" => mcp_resources(all),
+        "resources/templates/list" => json!({"resourceTemplates": [{
+            "uriTemplate": "er0s://film/{film}/facts",
+            "name": "film scene facts",
+            "mimeType": "application/json"
+        }]}),
+        "resources/read" => {
+            let uri = req
+                .pointer("/params/uri")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            match mcp_read_resource(uri, all) {
+                Ok(value) => value,
+                Err(e) => {
+                    return Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "error": {"code": -32002, "message": e}
+                    }));
+                }
+            }
+        }
         "tools/call" => {
             let name = req
                 .pointer("/params/name")
@@ -598,7 +923,18 @@ pub(crate) fn mcp_handle(req: &serde_json::Value, all: &FilmList) -> Option<serd
                 .pointer("/params/arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            return Some(match mcp_call(name, &args, all) {
+            let started = Instant::now();
+            let outcome = mcp_call(name, &args, all);
+            mcp_log(
+                "tool_call",
+                json!({
+                    "tool": name,
+                    "ok": outcome.is_ok(),
+                    "arg_keys": arg_keys(&args),
+                    "ms": started.elapsed().as_millis() as u64,
+                }),
+            );
+            return Some(match outcome {
                 Ok(text) => {
                     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": text}]}})
                 }
@@ -635,6 +971,14 @@ pub(crate) fn run_mcp(all: Vec<(&'static str, film::Film)>) -> Result<(), String
             }
         };
         if let Some(resp) = mcp_handle(&req, &all) {
+            mcp_log(
+                "rpc",
+                serde_json::json!({
+                    "transport": "stdio",
+                    "method": req.get("method").and_then(|v| v.as_str()).unwrap_or(""),
+                    "error": resp.get("error").is_some(),
+                }),
+            );
             writeln!(stdout, "{resp}").map_err(|e| e.to_string())?;
             stdout.flush().map_err(|e| e.to_string())?;
         }
@@ -645,6 +989,94 @@ pub(crate) fn run_mcp(all: Vec<(&'static str, film::Film)>) -> Result<(), String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mcp_resources_expose_film_facts_and_docs() {
+        use serde_json::json;
+        let all = films::all();
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}});
+        let resp = mcp_handle(&init, &all).unwrap();
+        assert!(resp["result"]["capabilities"]["resources"].is_object());
+        assert!(resp["result"]["capabilities"]["logging"].is_object());
+        let list = json!({"jsonrpc": "2.0", "id": 2, "method": "resources/list"});
+        let resp = mcp_handle(&list, &all).unwrap();
+        let uris: Vec<&str> = resp["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["uri"].as_str())
+            .collect();
+        assert!(uris.contains(&"er0s://film/starter/facts"), "{uris:?}");
+        assert!(uris.contains(&"er0s://docs/shorts-soglia-9"), "{uris:?}");
+        let read = json!({"jsonrpc": "2.0", "id": 3, "method": "resources/read", "params": {"uri": "er0s://film/starter/facts"}});
+        let resp = mcp_handle(&read, &all).unwrap();
+        assert!(
+            resp["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("Wide")
+        );
+        let doc = json!({"jsonrpc": "2.0", "id": 4, "method": "resources/read", "params": {"uri": "er0s://docs/shorts-soglia-9"}});
+        let resp = mcp_handle(&doc, &all).unwrap();
+        assert!(
+            resp["result"]["contents"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("5 blocchi")
+        );
+        let bad = json!({"jsonrpc": "2.0", "id": 5, "method": "resources/read", "params": {"uri": "er0s://nope"}});
+        let resp = mcp_handle(&bad, &all).unwrap();
+        assert_eq!(resp["error"]["code"], -32002);
+    }
+
+    #[test]
+    fn http_dispatch_enforces_bearer_batch_and_limits() {
+        use serde_json::json;
+        let all = films::all();
+        let token = "test-token-0123456789";
+        let init = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}}).to_string();
+        let (code, _, body) = mcp_http_dispatch("POST", "/mcp", None, init.as_bytes(), token, &all);
+        assert_eq!(code, 401);
+        assert!(String::from_utf8_lossy(&body).contains("missing"));
+        let auth = format!("Bearer {token}");
+        let (code, _, _) = mcp_http_dispatch(
+            "POST",
+            "/mcp",
+            Some("Bearer wrong-token-0000"),
+            init.as_bytes(),
+            token,
+            &all,
+        );
+        assert_eq!(code, 401);
+        let (code, _, _) =
+            mcp_http_dispatch("POST", "/mcp", Some(&auth), init.as_bytes(), token, &all);
+        assert_eq!(code, 200);
+        let (code, _, _) = mcp_http_dispatch("GET", "/mcp", Some(&auth), b"", token, &all);
+        assert_eq!(code, 405);
+        let (code, _, _) = mcp_http_dispatch("POST", "/nope", Some(&auth), b"{}", token, &all);
+        assert_eq!(code, 404);
+        let batch = json!([init_json(), {"jsonrpc": "2.0", "id": 2, "method": "ping"}]).to_string();
+        let (code, _, body) =
+            mcp_http_dispatch("POST", "/mcp", Some(&auth), batch.as_bytes(), token, &all);
+        assert_eq!(code, 200);
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v.as_array().unwrap().len(), 2);
+        let note = json!({"jsonrpc": "2.0", "method": "notifications/initialized"}).to_string();
+        let (code, _, body) =
+            mcp_http_dispatch("POST", "/mcp", Some(&auth), note.as_bytes(), token, &all);
+        assert_eq!(code, 202);
+        assert!(body.is_empty());
+        let (code, _, body) = mcp_http_dispatch("POST", "/mcp", Some(&auth), b"{bad", token, &all);
+        assert_eq!(code, 400);
+        assert!(String::from_utf8_lossy(&body).contains("-32700"));
+        let big = vec![b' '; MAX_HTTP_BODY + 1];
+        let (code, _, _) = mcp_http_dispatch("POST", "/mcp", Some(&auth), &big, token, &all);
+        assert_eq!(code, 413);
+    }
+
+    fn init_json() -> serde_json::Value {
+        serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-11-25"}})
+    }
 
     #[test]
     fn write_tools_need_explicit_permission() {
